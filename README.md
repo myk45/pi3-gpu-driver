@@ -36,7 +36,7 @@ cap removed (`--refresh-rate=1000000`).
 ## Milestones
 
 - [x] 1. Map registers, read V3D identity, allocate GPU memory
-- [ ] 2. QPU assembler + run a user program (compute) on all 12 QPUs
+- [x] 2. QPU assembler + run a user program (compute) on all 12 QPUs
 - [ ] 3. Clear the screen through the tile renderer, read back a PNG
 - [ ] 4. One triangle (NV mode, fragment shader only)
 - [ ] 5. Vertex + coordinate shaders on the QPUs (GL mode), depth test
@@ -48,6 +48,8 @@ cap removed (`--refresh-rate=1000000`).
 |---|---|
 | `src/mbox.*` | Firmware mailbox: GPU memory, clocks |
 | `src/v3d.*`  | Register access, buffer objects, cache flushes |
+| `tools/qpuasm.py` | QPU assembler (written from the guide's encoding tables) |
+| `shaders/`   | QPU assembly sources |
 | `tests/`     | Milestone programs |
 | `scripts/v3d-hold-power.sh` | Keeps the V3D power island on (see below) |
 
