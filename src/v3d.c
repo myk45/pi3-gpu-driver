@@ -40,11 +40,8 @@ int v3d_open(struct v3d *v)
         return -1;
 
     /* Power: on the Pi 3 the V3D power island belongs to the kernel's
-     * bcm2835-power driver, so scripts/v3d-hold-power.sh pins it on. Here we
-     * only make sure the clock runs at its maximum rate. */
-    uint32_t max = mbox_get_max_clock_rate(v->mbfd, RPI_CLK_V3D);
-    if (max)
-        mbox_set_clock_rate(v->mbfd, RPI_CLK_V3D, max);
+     * bcm2835-power driver, so scripts/v3d-hold-power.sh pins it on. The
+     * clock is left at whatever the firmware chose (same as for Mesa). */
 
     v->regs = map_phys(v->memfd, V3D_PHYS_BASE, V3D_REG_SIZE);
     if (!v->regs)
@@ -56,7 +53,13 @@ int v3d_open(struct v3d *v)
         return -1;
     }
 
-    /* No kernel driver is servicing interrupts: mask them all, poll instead. */
+    /* We poll instead of taking interrupts, so mask them while we own the
+     * GPU (otherwise the idle kernel driver would see our job completions).
+     * Save what the kernel had, to hand the GPU back intact on close. */
+    v->saved_intena = v3d_read(v, V3D_INTENA);
+    v->saved_bpoa = v3d_read(v, V3D_BPOA);
+    v->saved_bpos = v3d_read(v, V3D_BPOS);
+    v->saved_vpmbase = v3d_read(v, V3D_VPMBASE);
     v3d_write(v, V3D_INTDIS, 0xffffffff);
     v3d_write(v, V3D_INTCTL, 0xffffffff);
     return 0;
@@ -64,6 +67,15 @@ int v3d_open(struct v3d *v)
 
 void v3d_close(struct v3d *v)
 {
+    if (v->regs) {
+        /* Our overspill memory is about to be freed: never leave it with the
+         * binner. Restore the kernel's block, its interrupts and VPM split. */
+        v3d_write(v, V3D_BPOA, v->saved_bpoa);
+        v3d_write(v, V3D_BPOS, v->saved_bpos);
+        v3d_write(v, V3D_VPMBASE, v->saved_vpmbase);
+        v3d_write(v, V3D_INTCTL, 0xffffffff);
+        v3d_write(v, V3D_INTENA, v->saved_intena);
+    }
     if (v->regs)
         munmap((void *)((uintptr_t)v->regs & ~0xfffu), V3D_REG_SIZE);
     if (v->mbfd >= 0)

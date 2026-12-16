@@ -55,7 +55,7 @@ void frame_begin(struct frame *f)
     cl_u8(c, 0x12);                          /* 16-bit indices, triangles */
     cl_clip_window(c, 0, 0, f->width, f->height);
     cl_configuration_bits(c, f->config_bits);
-    cl_viewport_offset(c, 0, 0);
+    cl_viewport_offset(c, f->vp_x16, f->vp_y16);
     cl_z_clipping(c, 0.0f, 1.0f);
     cl_clipper_xy_scaling(c, f->width * 16.0f / 2, f->height * 16.0f / 2);
     cl_clipper_z_scaling(c, 0.5f, 0.5f);

@@ -77,6 +77,9 @@ struct v3d {
     int memfd;
     int mbfd;
     volatile uint32_t *regs;
+    /* Kernel vc4 state saved at open and restored at close, so Mesa keeps
+     * working after this driver exits. */
+    uint32_t saved_intena, saved_bpoa, saved_bpos, saved_vpmbase;
 };
 
 int  v3d_open(struct v3d *v);

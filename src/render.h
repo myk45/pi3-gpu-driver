@@ -20,6 +20,7 @@ struct frame {
     uint32_t clear_color;      /* 0xAARRGGBB */
     uint32_t clear_z;          /* 24-bit */
     uint32_t config_bits;      /* Configuration Bits record */
+    int16_t vp_x16, vp_y16;    /* viewport centre in 1/16 pixel (GL mode) */
 
     struct v3d_bo fb;          /* colour buffer, linear RGBA8888 (BGRA bytes) */
     struct v3d_bo tile_alloc;  /* binner output: per-tile lists */

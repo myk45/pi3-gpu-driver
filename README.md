@@ -23,6 +23,35 @@ cap removed (`--refresh-rate=1000000`).
 | `es2gears_wayland`, 640×480   | **~400 FPS** (386.7, 398.4, 399.4, 399.8 over 5 s windows) |
 | `glmark2-es2-wayland`, 800×600 | **score 276**   |
 
+## Result: gears
+
+![gears rendered by this driver](media/gears.png)
+
+Same scene on both drivers (`apps/gears_scene.h`): es2gears geometry (3 gears,
+280 triangle-strip draws, 800 triangles per frame), es2gears lighting maths,
+depth test, back-face culling, 640×480. `scripts/bench.sh`, 20 s per run,
+2026-12-16. The firmware boosted V3D to **300 MHz** under load in every run.
+
+| Driver | Steady FPS | vs baseline |
+|---|---|---|
+| Mesa `es2gears_wayland` via headless Weston (baseline above) | ~400 | 1.0× |
+| Mesa `apps/mesa_gears.c`, off-screen FBO, `glFinish` every frame | ~678 | 1.7× |
+| Mesa `apps/mesa_gears.c`, off-screen FBO, `glFlush` (pipelined) | ~1,072 | 2.7× |
+| **This driver** `apps/gears.c` (synchronous: bin → wait → render → wait) | **~1,577** | **3.9×** |
+
+Per frame this driver spends ~41 µs binning and ~562 µs rendering on the GPU.
+
+Why it is faster, and what it gives up: the kernel path validates and
+relocates every control list and shader (the price of letting unprivileged
+processes share the GPU safely), and Mesa does generic GL state tracking for
+each of the 280 draws. This driver skips all of that: it is one root process
+writing straight to the hardware with no isolation or validation. The
+comparison measures that overhead as much as the GPU work.
+
+Caveat: the Pi's power supply reported under-voltage and throttling
+(`get_throttled` 0x50005) during these runs. All three ran under the same
+conditions, but absolute numbers should go up with a proper 5 V / 2.5 A supply.
+
 ## Hardware as reported by the driver
 
 | | |
@@ -39,8 +68,8 @@ cap removed (`--refresh-rate=1000000`).
 - [x] 2. QPU assembler + run a user program (compute) on all 12 QPUs
 - [x] 3. Clear the screen through the tile renderer, read back a PNG
 - [x] 4. One triangle (NV mode, fragment shader only)
-- [ ] 5. Vertex + coordinate shaders on the QPUs (GL mode), depth test
-- [ ] 6. Gears, FPS vs Mesa
+- [x] 5. Vertex + coordinate shaders on the QPUs (GL mode), depth test
+- [x] 6. Gears, FPS vs Mesa
 
 ## Layout
 
@@ -50,7 +79,13 @@ cap removed (`--refresh-rate=1000000`).
 | `src/v3d.*`  | Register access, buffer objects, cache flushes |
 | `tools/qpuasm.py` | QPU assembler (written from the guide's encoding tables) |
 | `shaders/`   | QPU assembly sources |
+| `src/cl.h`   | Control list records (binning + rendering) |
+| `src/render.*` | Frame setup: tile binning, tile rendering, submission |
+| `src/png.*`  | Dependency-free PNG writer for frame readback |
 | `tests/`     | Milestone programs |
+| `apps/gears.c` | gears on this driver |
+| `apps/mesa_gears.c` | the same gears on stock Mesa (GLES2 + EGL/GBM, off-screen) |
+| `scripts/bench.sh` | head-to-head benchmark |
 | `scripts/v3d-hold-power.sh` | Keeps the V3D power island on (see below) |
 
 ## Running
@@ -58,8 +93,17 @@ cap removed (`--refresh-rate=1000000`).
 ```sh
 make
 sudo scripts/v3d-hold-power.sh   # once per boot
-sudo build/ident
+sudo build/ident          # milestone 1
+sudo build/qpu_hello      # milestone 2
+sudo build/clear          # milestone 3 -> clear.png
+sudo build/triangle       # milestone 4 -> triangle.png
+sudo build/gears -t 20 -o gears.png
+scripts/bench.sh 20       # this driver vs Mesa
 ```
+
+The driver saves the kernel's interrupt mask, binner overspill block and VPM
+split when it starts and restores them on exit, so Mesa keeps working
+afterwards. Don't run it while another process is using the GPU.
 
 ### Why the kernel vc4 driver stays loaded
 

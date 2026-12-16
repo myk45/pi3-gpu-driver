@@ -447,7 +447,69 @@ class Assembler:
                 out.append(self.encode_line(line, index))
             except AsmError as e:
                 raise AsmError(f'{name}:{lineno}: {e}\n    {line}') from None
-        return out
+        return check_hazards(out, self.code, name)
+
+
+def _fields(w):
+    hi, lo = w >> 32, w & 0xffffffff
+    return {
+        'sig': hi >> 28, 'ws': (hi >> 12) & 1,
+        'cond_add': (hi >> 17) & 7, 'cond_mul': (hi >> 14) & 7,
+        'waddr_add': (hi >> 6) & 63, 'waddr_mul': hi & 63,
+        'op_mul': lo >> 29, 'op_add': (lo >> 24) & 31,
+        'raddr_a': (lo >> 18) & 63, 'raddr_b': (lo >> 12) & 63,
+        'add_a': (lo >> 9) & 7, 'add_b': (lo >> 6) & 7,
+        'mul_a': (lo >> 3) & 7, 'mul_b': lo & 7,
+    }
+
+
+def _writes(f):
+    """Physical regfile locations and I/O addresses written by an instruction."""
+    out = set()
+    if f['sig'] == 15 or f['sig'] == 14 or True:
+        if f['cond_add'] or f['sig'] == 15:
+            out.add(('B' if f['ws'] else 'A', f['waddr_add']))
+        if f['cond_mul'] or f['sig'] == 15:
+            out.add(('A' if f['ws'] else 'B', f['waddr_mul']))
+    return out
+
+
+def _reads(f):
+    if f['sig'] in (14, 15):
+        return set(), set()
+    muxes = []
+    if f['op_add']:
+        muxes += [f['add_a'], f['add_b']]
+    if f['op_mul']:
+        muxes += [f['mul_a'], f['mul_b']]
+    regs = set()
+    if 6 in muxes and f['raddr_a'] < 32:
+        regs.add(('A', f['raddr_a']))
+    if 7 in muxes and f['raddr_b'] < 32 and f['sig'] != 13:
+        regs.add(('B', f['raddr_b']))
+    return regs, set(muxes)
+
+
+def check_hazards(words, code, name):
+    """Errors for the pipeline rules in the guide's 'Summary of Instruction
+    Restrictions' that are easy to break by hand."""
+    for i, w in enumerate(words):
+        f = _fields(w)
+        regs, muxes = _reads(f)
+        line, lineno = code[i]
+        if i >= 1:
+            pw = _writes(_fields(words[i - 1]))
+            hit = {r for r in regs if r in pw}
+            if hit:
+                raise AsmError(f'{name}:{lineno}: reads {sorted(hit)} written by the '
+                               f'previous instruction\n    {line}')
+        for back in (1, 2):
+            if i >= back:
+                pw = _writes(_fields(words[i - back]))
+                if any(a in (52, 53, 54, 55) for _, a in pw) and 4 in muxes:
+                    raise AsmError(f'{name}:{lineno}: reads r4 within 2 instructions '
+                                   f'of an SFU write\n    {line}')
+    return words
 
 
 def assemble_text(text, name='<src>'):
