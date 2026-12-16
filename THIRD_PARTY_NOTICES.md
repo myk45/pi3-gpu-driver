@@ -3,8 +3,8 @@
 ## es2gears / glxgears (Mesa demos)
 
 `apps/gears_scene.h` (gear geometry, matrix helpers, camera and animation)
-and `apps/mesa_gears.c` (the GLSL vertex and fragment shaders, reproduced
-verbatim) are derived from `es2gears.c` and `glxgears.c` in the Mesa demos
+and `apps/mesa_gears.c` (the GLSL vertex and fragment shaders, taken from
+the mesa-demos 8.4.0 es2gears with comments removed) are derived from `es2gears.c` and `glxgears.c` in the Mesa demos
 (https://gitlab.freedesktop.org/mesa/demos). The QPU shaders in
 `shaders/vs_gears.qasm` and `shaders/fs_gears.qasm` are hand translations of
 those GLSL shaders.

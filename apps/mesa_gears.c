@@ -3,7 +3,7 @@
  * OpenGL ES 2 through EGL on a GBM device (the kernel vc4 driver), drawing
  * into an off-screen 640x480 RGBA8 + 24-bit depth framebuffer: no window
  * system and no compositor, the same work as apps/gears.c. The shaders are
- * es2gears' GLSL, unchanged. Same 280 glDrawArrays(GL_TRIANGLE_STRIP) per
+ * es2gears' GLSL (mesa-demos 8.4.0), comments removed. Same 280 glDrawArrays(GL_TRIANGLE_STRIP) per
  * frame, depth test, back-face culling.
  *
  * usage: mesa_gears [-s WxH] [-t seconds] [--finish] [-o out.ppm]
