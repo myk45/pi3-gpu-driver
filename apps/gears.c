@@ -8,7 +8,9 @@
  * Everything below the app layer is this project: control lists, shader
  * records, QPU vertex/coordinate/fragment shaders, job submission.
  *
- * usage: gears [-s WxH] [-t seconds] [-n frames] [-o out.png] [--no-cull]
+ * usage: gears [-s WxH] [-t seconds] [-n frames] [-o out.png] [--no-cull] [--sync]
+ *   --angle A  freeze the rotation at A degrees (for image comparisons)
+ *   --sync  wait for every frame (default: bin frame N+1 while N renders)
  */
 #include "../src/render.h"
 #include "../src/mbox.h"
@@ -32,9 +34,14 @@ struct gpu_gears {
     uint32_t cs, vs, fs;
 };
 
-static void put_record(struct gpu_gears *G, int gi, struct gear *g)
+/* Per-gear state lives in one block per (frame slot, gear): uniforms the
+ * GPU reads while binning/rendering frame N must not be overwritten while
+ * the CPU prepares frame N+1. */
+#define GEAR_BLOCK(slot, gi) (((slot) * 3 + (gi)) * PER_GEAR)
+
+static void put_record(struct gpu_gears *G, int slot, int gi, struct gear *g)
 {
-    uint32_t base = gi * PER_GEAR, rec_addr = G->state.bus + base + REC;
+    uint32_t base = GEAR_BLOCK(slot, gi), rec_addr = G->state.bus + base + REC;
     uint8_t r[52] = { 0 };
     uint32_t w;
     r[0] = 1 | 4;                         /* single-threaded FS, clipping on */
@@ -58,7 +65,7 @@ static void put_record(struct gpu_gears *G, int gi, struct gear *g)
     (void)rec_addr;
 }
 
-static void put_uniforms(struct gpu_gears *G, int gi, const float *mvp,
+static void put_uniforms(struct gpu_gears *G, int slot, int gi, const float *mvp,
                          const float *mv, const float *light, const float *color,
                          float xscale, float yscale)
 {
@@ -75,15 +82,16 @@ static void put_uniforms(struct gpu_gears *G, int gi, const float *mvp,
     vs[n++] = xscale; vs[n++] = yscale; vs[n++] = 0.5f; vs[n++] = 0.5f;
     memcpy(cs, vs, 16 * sizeof(float));
     cs[16] = xscale; cs[17] = yscale; cs[18] = 0.5f; cs[19] = 0.5f;
-    v3d_bo_write(&G->state, gi * PER_GEAR + UNIF_VS, vs, sizeof(vs));
-    v3d_bo_write(&G->state, gi * PER_GEAR + UNIF_CS, cs, sizeof(cs));
+    v3d_bo_write(&G->state, GEAR_BLOCK(slot, gi) + UNIF_VS, vs, sizeof(vs));
+    v3d_bo_write(&G->state, GEAR_BLOCK(slot, gi) + UNIF_CS, cs, sizeof(cs));
 }
 
 /* ------------------------------------------------------------------ main */
 
 int main(int argc, char **argv)
 {
-    int width = W_DEFAULT, height = H_DEFAULT, cull = 1, max_frames = 0;
+    int width = W_DEFAULT, height = H_DEFAULT, cull = 1, max_frames = 0, sync = 0;
+    double fixed_angle = -1;
     double seconds = 0;
     const char *png = NULL;
     for (int i = 1; i < argc; i++) {
@@ -97,8 +105,12 @@ int main(int argc, char **argv)
             png = argv[++i];
         else if (!strcmp(argv[i], "--no-cull"))
             cull = 0;
+        else if (!strcmp(argv[i], "--sync"))
+            sync = 1;
+        else if (!strcmp(argv[i], "--angle") && i + 1 < argc)
+            fixed_angle = atof(argv[++i]);
         else {
-            fprintf(stderr, "usage: %s [-s WxH] [-t sec] [-n frames] [-o out.png] [--no-cull]\n", argv[0]);
+            fprintf(stderr, "usage: %s [-s WxH] [-t sec] [-n frames] [-o out.png] [--no-cull] [--sync]\n", argv[0]);
             return 2;
         }
     }
@@ -128,7 +140,7 @@ int main(int argc, char **argv)
         vbytes += gears[i].nverts * 24;
     }
     if (v3d_bo_alloc(&v, &G.code, 4096, 4096) || v3d_bo_alloc(&v, &G.vbo, vbytes, 4096) ||
-        v3d_bo_alloc(&v, &G.state, 3 * PER_GEAR, 4096))
+        v3d_bo_alloc(&v, &G.state, FRAME_SLOTS * 3 * PER_GEAR, 4096))
         return 1;
     G.cs = G.code.bus;
     G.vs = G.cs + sizeof(qpu_cs_gears);
@@ -138,7 +150,8 @@ int main(int argc, char **argv)
     v3d_bo_write(&G.code, G.fs - G.code.bus, qpu_fs_gears, sizeof(qpu_fs_gears));
     for (int i = 0; i < 3; i++) {
         v3d_bo_write(&G.vbo, gears[i].vbo_offset, gears[i].verts, gears[i].nverts * 24);
-        put_record(&G, i, &gears[i]);
+        for (int sl = 0; sl < FRAME_SLOTS; sl++)
+            put_record(&G, sl, i, &gears[i]);
     }
     int ntris = 0, ndraws = 0;
     for (int i = 0; i < 3; i++)
@@ -166,21 +179,24 @@ int main(int argc, char **argv)
         last = now;
         if (angle > 3600)
             angle -= 3600;
+        if (fixed_angle >= 0)
+            angle = fixed_angle;      /* deterministic frames for image tests */
 
         float mv[3][16], mvp[3][16];
         scene_matrices(angle, width, height, mv, mvp);
         for (int i = 0; i < 3; i++)
-            put_uniforms(&G, i, mvp[i], mv[i], light, gear_colors[i], xscale, yscale);
+            put_uniforms(&G, frame_slot(&f), i, mvp[i], mv[i], light, gear_colors[i],
+                         xscale, yscale);
 
         frame_begin(&f);
         for (int i = 0; i < 3; i++) {
-            cl_gl_shader_state(&f.bin, G.state.bus + i * PER_GEAR + REC, 2);
+            cl_gl_shader_state(&f.bin, G.state.bus + GEAR_BLOCK(frame_slot(&f), i) + REC, 2);
             for (int s = 0; s < gears[i].nstrips; s++)
                 cl_vertex_array_primitives(&f.bin, PRIM_TRIANGLE_STRIP,
                                            gears[i].strips[s].count,
                                            gears[i].strips[s].first);
         }
-        if (frame_end(&f))
+        if (sync ? frame_end(&f) : frame_submit(&f))
             return 1;
         bin_us += f.bin_us;
         render_us += f.render_us;
@@ -189,7 +205,7 @@ int main(int argc, char **argv)
 
         now = v3d_now();
         if (now - t_window >= 5.0) {
-            printf("%d frames in %.1f seconds = %.3f FPS  (bin %.0f us, render %.0f us per frame)\n",
+            printf("%d frames in %.1f seconds = %.3f FPS  (bin %.0f us, render wait %.0f us per frame)\n",
                    window_frames, now - t_window, window_frames / (now - t_window),
                    bin_us / window_frames, render_us / window_frames);
             fflush(stdout);

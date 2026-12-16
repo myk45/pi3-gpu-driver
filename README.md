@@ -37,9 +37,17 @@ depth test, back-face culling, 640×480. `scripts/bench.sh`, 20 s per run,
 | Mesa `es2gears_wayland` via headless Weston (baseline above) | ~400 | 1.0× |
 | Mesa `apps/mesa_gears.c`, off-screen FBO, `glFinish` every frame | ~678 | 1.7× |
 | Mesa `apps/mesa_gears.c`, off-screen FBO, `glFlush` (pipelined) | ~1,072 | 2.7× |
-| **This driver** `apps/gears.c` (synchronous: bin → wait → render → wait) | **~1,577** | **3.9×** |
+| This driver, `gears --sync` (bin → wait → render → wait) | ~1,674 | 4.2× |
+| **This driver, `gears` (pipelined)** | **~1,785** | **4.5×** |
 
-Per frame this driver spends ~41 µs binning and ~562 µs rendering on the GPU.
+Pipelining: two frame slots, each with its own binning list, tile lists and
+uniforms. Frame N+1 is binned while frame N renders, and the CPU prepares
+frame N+2 meanwhile. The render pass is the bottleneck; about 370 µs of it
+is writing the 1.2 MB colour buffer out to memory, a fixed cost. The
+fragment shader is 11 instructions (`shaders/fs_gears.qasm`), down from 16,
+by pairing each varying's add with the next varying's multiply and putting
+the signals on existing instructions; output is bit-identical (`--angle`
+freezes the scene for image comparisons).
 
 Why it is faster, and what it gives up: the kernel path validates and
 relocates every control list and shader (the price of letting unprivileged
