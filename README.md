@@ -81,6 +81,41 @@ Frantzis). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 | VPM | 12 KB |
 | V3D clock | 250 MHz default, 300 MHz max |
 
+## Result: compute (SGEMM)
+
+`apps/sgemm.c` computes C = αAB + βC in single precision on all 12 QPUs.
+It uses the size and FLOP formula of py-videocore's published record ("8
+GFlops with sgemm"): 96×363 times 363×3072, α = β = 1, 12 jobs split 2 × 6,
+GFLOPS = (2pqr + 3pr) / time. Time covers cache flush, job launch and
+completion. Results are checked against a double-precision CPU reference
+(max abs error 9e-4).
+
+To compare like for like, `--pyvc FILE` runs py-videocore's own sgemm kernel
+(the binary its assembler makes for `examples/sgemm.py`, MIT; not included
+here) through the same launcher, with the same inputs, memory layout and
+uniforms as its example script. Its own launcher, the firmware's
+`execute_qpu` mailbox call, hangs the firmware on current Raspberry Pi OS
+while the kernel's vc4 driver owns the GPU. 100 runs per row, alternated over
+three rounds, V3D at 300 MHz, 2026-12-16:
+
+| Kernel | Best | Median |
+|---|---|---|
+| py-videocore `examples/sgemm.py` | 9.2 GFLOPS | 9.0 GFLOPS |
+| **This driver, `shaders/sgemm.qasm`** | **11.1 GFLOPS** | **11.0 GFLOPS** |
+| CPU, naive single-thread loop (context) | 0.22 GFLOPS | |
+
+py-videocore's published 8 GFLOPS predates the Pi 3 (Dec 2015), so it was
+likely set on a Pi 2 with V3D at 250 MHz. Its kernel reaches 9.2 here.
+Peak is 12 QPUs × 16 lanes × 2 flops per cycle ÷ 4 cycles per instruction =
+28.8 GFLOPS at 300 MHz.
+
+The kernel (`tools/gen_sgemm.py` generates it) keeps a 48×16 block of C in
+the register files. Elements of A arrive as the uniform stream, so each one
+costs no instruction to load. Rows of B come through the texture unit two
+steps ahead. The inner step is 51 instructions for 48 multiply-adds (94% of
+peak issue rate), so the remaining gap to 28.8 is memory bandwidth, not
+instructions.
+
 ## Milestones
 
 - [x] 1. Map registers, read V3D identity, allocate GPU memory
@@ -89,6 +124,7 @@ Frantzis). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] 4. One triangle (NV mode, fragment shader only)
 - [x] 5. Vertex + coordinate shaders on the QPUs (GL mode), depth test
 - [x] 6. Gears, FPS vs Mesa
+- [x] 7. SGEMM compute benchmark vs py-videocore
 
 ## Layout
 
@@ -104,6 +140,7 @@ Frantzis). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 | `tests/`     | Milestone programs |
 | `apps/gears.c` | gears on this driver |
 | `apps/mesa_gears.c` | the same gears on stock Mesa (GLES2 + EGL/GBM, off-screen) |
+| `apps/sgemm.c`, `tools/gen_sgemm.py` | SGEMM benchmark and its kernel generator |
 | `scripts/bench.sh` | head-to-head benchmark |
 | `scripts/v3d-hold-power.sh` | Keeps the V3D power island on (see below) |
 
@@ -118,6 +155,7 @@ sudo build/clear          # milestone 3 -> clear.png
 sudo build/triangle       # milestone 4 -> triangle.png
 sudo build/gears -t 20 -o gears.png
 scripts/bench.sh 20       # this driver vs Mesa
+sudo build/sgemm -n 100   # SGEMM GFLOPS
 ```
 
 The driver saves the kernel's interrupt mask, binner overspill block and VPM
