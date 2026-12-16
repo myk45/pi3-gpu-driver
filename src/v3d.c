@@ -1,0 +1,174 @@
+#include "v3d.h"
+#include "mbox.h"
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+double v3d_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+static volatile void *map_phys(int memfd, uint32_t phys, uint32_t size)
+{
+    uint32_t page = phys & ~0xfffu, delta = phys - page;
+    void *p = mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_SHARED,
+                   memfd, page);
+    if (p == MAP_FAILED) {
+        perror("mmap /dev/mem");
+        return NULL;
+    }
+    return (volatile char *)p + delta;
+}
+
+int v3d_open(struct v3d *v)
+{
+    memset(v, 0, sizeof(*v));
+    v->memfd = open("/dev/mem", O_RDWR | O_SYNC);
+    if (v->memfd < 0) {
+        perror("open /dev/mem (run as root)");
+        return -1;
+    }
+    v->mbfd = mbox_open();
+    if (v->mbfd < 0)
+        return -1;
+
+    /* Power: on the Pi 3 the V3D power island belongs to the kernel's
+     * bcm2835-power driver, so scripts/v3d-hold-power.sh pins it on. Here we
+     * only make sure the clock runs at its maximum rate. */
+    uint32_t max = mbox_get_max_clock_rate(v->mbfd, RPI_CLK_V3D);
+    if (max)
+        mbox_set_clock_rate(v->mbfd, RPI_CLK_V3D, max);
+
+    v->regs = map_phys(v->memfd, V3D_PHYS_BASE, V3D_REG_SIZE);
+    if (!v->regs)
+        return -1;
+
+    uint32_t ident = v3d_read(v, V3D_IDENT0);
+    if ((ident & 0x00ffffff) != 0x00443356) {   /* "V3D" */
+        fprintf(stderr, "v3d: bad IDENT0 0x%08x: V3D not powered, run scripts/v3d-hold-power.sh\n", ident);
+        return -1;
+    }
+
+    /* No kernel driver is servicing interrupts: mask them all, poll instead. */
+    v3d_write(v, V3D_INTDIS, 0xffffffff);
+    v3d_write(v, V3D_INTCTL, 0xffffffff);
+    return 0;
+}
+
+void v3d_close(struct v3d *v)
+{
+    if (v->regs)
+        munmap((void *)((uintptr_t)v->regs & ~0xfffu), V3D_REG_SIZE);
+    if (v->mbfd >= 0)
+        mbox_close(v->mbfd);
+    if (v->memfd >= 0)
+        close(v->memfd);
+}
+
+void v3d_flush_caches(struct v3d *v)
+{
+    v3d_write(v, V3D_L2CACTL, 1u << 2);        /* L2CCLR */
+    v3d_write(v, V3D_SLCACTL, 0x0f0f0f0f);     /* TMU0/1, uniforms, icache */
+}
+
+void v3d_dump_status(struct v3d *v, const char *when)
+{
+    fprintf(stderr,
+            "[%s] CT0CS=%08x CT0CA=%08x CT0EA=%08x | CT1CS=%08x CT1CA=%08x CT1EA=%08x\n"
+            "      PCS=%08x BFC=%u RFC=%u BPCA=%08x BPCS=%08x BPOS=%08x\n"
+            "      ERRSTAT=%08x DBGE=%08x FDBGO=%08x FDBGB=%08x FDBGR=%08x FDBGS=%08x\n",
+            when,
+            v3d_read(v, V3D_CT0CS), v3d_read(v, V3D_CT0CA), v3d_read(v, V3D_CT0EA),
+            v3d_read(v, V3D_CT1CS), v3d_read(v, V3D_CT1CA), v3d_read(v, V3D_CT1EA),
+            v3d_read(v, V3D_PCS), v3d_read(v, V3D_BFC) & 0xff,
+            v3d_read(v, V3D_RFC) & 0xff, v3d_read(v, V3D_BPCA),
+            v3d_read(v, V3D_BPCS), v3d_read(v, V3D_BPOS),
+            v3d_read(v, V3D_ERRSTAT), v3d_read(v, V3D_DBGE),
+            v3d_read(v, V3D_FDBGO), v3d_read(v, V3D_FDBGB),
+            v3d_read(v, V3D_FDBGR), v3d_read(v, V3D_FDBGS));
+}
+
+int v3d_bo_alloc(struct v3d *v, struct v3d_bo *bo, uint32_t size, uint32_t align)
+{
+    memset(bo, 0, sizeof(*bo));
+    size = (size + 4095) & ~4095u;
+    bo->handle = mbox_mem_alloc(v->mbfd, size, align < 4096 ? 4096 : align,
+                                MEM_FLAG_DIRECT | MEM_FLAG_ZERO);
+    if (!bo->handle) {
+        fprintf(stderr, "v3d: mem_alloc(%u) failed\n", size);
+        return -1;
+    }
+    bo->bus = mbox_mem_lock(v->mbfd, bo->handle);
+    if (!bo->bus) {
+        mbox_mem_free(v->mbfd, bo->handle);
+        return -1;
+    }
+    bo->size = size;
+    /* Bus 0xC0000000 alias = uncached view of SDRAM at the same offset. */
+    bo->map = map_phys(v->memfd, bo->bus & ~0xc0000000u, size);
+    if (!bo->map) {
+        v3d_bo_free(v, bo);
+        return -1;
+    }
+    return 0;
+}
+
+void v3d_bo_free(struct v3d *v, struct v3d_bo *bo)
+{
+    if (bo->map)
+        munmap((void *)((uintptr_t)bo->map & ~0xfffu), bo->size);
+    if (bo->handle) {
+        mbox_mem_unlock(v->mbfd, bo->handle);
+        mbox_mem_free(v->mbfd, bo->handle);
+    }
+    memset(bo, 0, sizeof(*bo));
+}
+
+/* Device memory faults on unaligned access and memcpy may use unaligned or
+ * DC ZVA tricks, so copy word by word through volatile pointers. */
+void v3d_bo_write(struct v3d_bo *bo, uint32_t offset, const void *src, size_t len)
+{
+    volatile uint32_t *d = (volatile uint32_t *)((volatile char *)bo->map + offset);
+    const uint8_t *s = src;
+    size_t words = len / 4;
+    for (size_t i = 0; i < words; i++) {
+        uint32_t w;
+        memcpy(&w, s + 4 * i, 4);
+        d[i] = w;
+    }
+    if (len & 3) {
+        uint32_t w = d[words];
+        memcpy(&w, s + 4 * words, len & 3);
+        d[words] = w;
+    }
+}
+
+void v3d_bo_read(struct v3d_bo *bo, uint32_t offset, void *dst, size_t len)
+{
+    volatile const uint32_t *s =
+        (volatile const uint32_t *)((volatile char *)bo->map + offset);
+    uint8_t *d = dst;
+    size_t words = len / 4;
+    for (size_t i = 0; i < words; i++) {
+        uint32_t w = s[i];
+        memcpy(d + 4 * i, &w, 4);
+    }
+    if (len & 3) {
+        uint32_t w = s[words];
+        memcpy(d + 4 * words, &w, len & 3);
+    }
+}
+
+void v3d_bo_fill32(struct v3d_bo *bo, uint32_t offset, uint32_t val, size_t len)
+{
+    volatile uint32_t *d = (volatile uint32_t *)((volatile char *)bo->map + offset);
+    for (size_t i = 0; i < len / 4; i++)
+        d[i] = val;
+}

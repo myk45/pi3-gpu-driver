@@ -1,0 +1,6 @@
+docs/*.pdf
+docs/vc4.txt
+build/
+*.o
+*.png
+!media/*.png
