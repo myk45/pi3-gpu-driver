@@ -1,10 +1,10 @@
 CC      ?= gcc
 CFLAGS  ?= -O2 -g -Wall -Wextra -std=gnu11 -mcpu=cortex-a53
 LDLIBS  = -lm
-CORE    = src/v3d.c src/mbox.c
+CORE    = src/v3d.c src/mbox.c src/png.c
 HDRS    = src/*.h $(B)/shaders.h
 B       = build
-TESTS   = ident power qpu_hello
+TESTS   = ident power qpu_hello clear
 
 all: $(addprefix $(B)/,$(TESTS))
 

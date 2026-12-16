@@ -106,4 +106,13 @@ void v3d_bo_fill32(struct v3d_bo *bo, uint32_t offset, uint32_t val, size_t len)
 
 double v3d_now(void);
 
+/* ---- job submission (src/v3d.c) ---- */
+
+/* Start a control list on CLE thread 0 (binning) or 1 (rendering). */
+void v3d_submit_cl(struct v3d *v, int thread, uint32_t start, uint32_t end);
+/* Wait until the binning flush count (thread 0) or rendering frame count
+ * (thread 1) reaches `target` (mod 256). Returns 0, or -1 on timeout. */
+int  v3d_wait_count(struct v3d *v, int thread, uint8_t target, double timeout_s);
+uint8_t v3d_count(struct v3d *v, int thread);
+
 #endif

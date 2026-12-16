@@ -172,3 +172,27 @@ void v3d_bo_fill32(struct v3d_bo *bo, uint32_t offset, uint32_t val, size_t len)
     for (size_t i = 0; i < len / 4; i++)
         d[i] = val;
 }
+
+void v3d_submit_cl(struct v3d *v, int thread, uint32_t start, uint32_t end)
+{
+    __sync_synchronize();                 /* CPU writes land before the GPU reads */
+    v3d_write(v, thread ? V3D_CT1CA : V3D_CT0CA, start);
+    v3d_write(v, thread ? V3D_CT1EA : V3D_CT0EA, end);
+}
+
+uint8_t v3d_count(struct v3d *v, int thread)
+{
+    return v3d_read(v, thread ? V3D_RFC : V3D_BFC) & 0xff;
+}
+
+int v3d_wait_count(struct v3d *v, int thread, uint8_t target, double timeout_s)
+{
+    double t0 = v3d_now();
+    unsigned spins = 0;
+    while (v3d_count(v, thread) != target) {
+        if ((++spins & 1023) == 0 && v3d_now() - t0 > timeout_s)
+            return -1;
+    }
+    __sync_synchronize();
+    return 0;
+}
