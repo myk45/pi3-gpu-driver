@@ -60,6 +60,12 @@ Caveat: the Pi's power supply reported under-voltage and throttling
 (`get_throttled` 0x50005) during these runs. All three ran under the same
 conditions, but absolute numbers should go up with a proper 5 V / 2.5 A supply.
 
+## Credits
+
+The gears scene and the GLSL shaders used for the Mesa comparison come from
+Mesa demos' es2gears (MIT licence, Brian Paul, Kristian Høgsberg, Alexandros
+Frantzis). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## Hardware as reported by the driver
 
 | | |

@@ -1,6 +1,10 @@
 /* The gears scene shared by apps/gears.c (this driver) and
  * apps/mesa_gears.c (stock Mesa, for comparison): geometry, camera and
- * animation follow Mesa demos' es2gears / glxgears. */
+ * animation follow Mesa demos' es2gears / glxgears.
+ *
+ * Derived from es2gears.c / glxgears.c (Mesa demos), Copyright (C) 1999-2001
+ * Brian Paul, MIT licence: see THIRD_PARTY_NOTICES.md.
+ */
 #ifndef GEARS_SCENE_H
 #define GEARS_SCENE_H
 

@@ -8,6 +8,9 @@
  *
  * usage: mesa_gears [-s WxH] [-t seconds] [--finish] [-o out.ppm]
  *   --finish  glFinish() after every frame (synchronous, like apps/gears.c)
+ *
+ * The GLSL shaders and scene are from es2gears.c (Mesa demos), Copyright (C)
+ * 1999-2001 Brian Paul, MIT licence: see THIRD_PARTY_NOTICES.md.
  */
 #define GL_GLEXT_PROTOTYPES
 #include <EGL/egl.h>
