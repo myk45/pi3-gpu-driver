@@ -156,6 +156,17 @@ class Inst:
         self.mux = {'add_a': 0, 'add_b': 0, 'mul_a': 0, 'mul_b': 0}
         self.add_dst_file = None
         self.mul_dst_file = None
+        self.pending = []     # (operand, port) reads, resolved together
+
+    def resolve_reads(self):
+        """Assign read ports: fixed-file operands first, then flexible ones
+        (unif, vary, vpm, mutex) take whichever file is still free."""
+        def flexible(op):
+            name = op.partition('.')[0]
+            return name in READ_REGS and len(READ_REGS[name]) > 1
+        for operand, port in sorted(self.pending, key=lambda p: flexible(p[0])):
+            self.read(operand, port)
+        self.pending = []
 
     def use_raddr(self, file, addr):
         attr = 'raddr_a' if file == 'A' else 'raddr_b'
@@ -309,8 +320,8 @@ def apply_alu(inst, text, unit):
         else:
             raise AsmError(f'unknown modifier .{mod}')
     addr, file = inst.write(args[0], unit)
-    inst.read(args[1], f'{unit}_a')
-    inst.read(args[2], f'{unit}_b')
+    inst.pending.append((args[1], f'{unit}_a'))
+    inst.pending.append((args[2], f'{unit}_b'))
     if unit == 'add':
         inst.op_add, inst.cond_add, inst.waddr_add, inst.add_dst_file = opcode, cond, addr, file
     else:
@@ -375,6 +386,7 @@ class Assembler:
             apply_alu(inst, alu[1], 'mul')
         elif len(alu) == 1:
             apply_alu(inst, alu[0], unit_for(alu[0]))
+        inst.resolve_reads()
         if inst.small is not None and inst.sig != 13:
             raise AsmError('a signal cannot be combined with a small immediate')
         return inst.encode()

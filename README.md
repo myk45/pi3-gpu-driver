@@ -38,7 +38,7 @@ cap removed (`--refresh-rate=1000000`).
 - [x] 1. Map registers, read V3D identity, allocate GPU memory
 - [x] 2. QPU assembler + run a user program (compute) on all 12 QPUs
 - [x] 3. Clear the screen through the tile renderer, read back a PNG
-- [ ] 4. One triangle (NV mode, fragment shader only)
+- [x] 4. One triangle (NV mode, fragment shader only)
 - [ ] 5. Vertex + coordinate shaders on the QPUs (GL mode), depth test
 - [ ] 6. Gears, FPS vs Mesa
 
