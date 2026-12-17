@@ -13,6 +13,7 @@
 #include "../src/render.h"
 #include "../src/tex.h"
 #include "fs_fixed.h"
+#include "vs_fixed.h"
 
 /* GPU memory is scarce (the firmware heap is ~54 MB with gpu_mem=76), so
  * per-frame buffers are sized for Quake II at 640x480 with headroom. */
@@ -51,6 +52,10 @@ struct batch_key {
     uint32_t p0, p1, p0b, p1b;      /* TMU0 and TMU1 config */
     uint32_t cfg;
     int16_t clip[4];
+    /* GL mode (vertices transformed on the QPUs) */
+    int gl;
+    int16_t vpoff[2];               /* viewport centre, 1/16 pixel */
+    float u[VS_UNIFORMS];           /* MVP rows, xscale, yscale, zscale, zoffset */
 };
 
 struct pooled_bo { struct v3d_bo bo; uint32_t free_at; };   /* reusable from serial free_at */
@@ -63,6 +68,8 @@ static struct {
     int w, h;
     struct v3d_bo code;
     uint32_t fs_addr[FS_VARIANTS];
+    uint32_t cs_addr, vs_addr[9];
+    int cpu_verts;              /* V3DGL_CPU_VERTS: transform on the CPU (NV mode) */
     struct v3d_bo vbo[FRAME_SLOTS], sbo[FRAME_SLOTS];
     uint8_t *vstage;
     uint32_t vlen;
@@ -77,6 +84,8 @@ static struct {
     unsigned frame_batches;
     uint32_t last_cfg;
     int16_t last_clip[4];
+    int16_t last_vpoff[2];
+    float last_cxy[2], last_cz[2];
 
     /* open batch */
     int batch_open;
@@ -573,12 +582,17 @@ static void ensure_frame(void)
     frame_begin(&g.fr);
     g.last_cfg = g.fr.config_bits;
     g.last_clip[0] = 0; g.last_clip[1] = 0; g.last_clip[2] = g.w; g.last_clip[3] = g.h;
+    /* as frame_begin() leaves them */
+    g.last_vpoff[0] = g.fr.vp_x16; g.last_vpoff[1] = g.fr.vp_y16;
+    g.last_cxy[0] = g.w * 8.0f; g.last_cxy[1] = g.h * 8.0f;
+    g.last_cz[0] = 0.5f; g.last_cz[1] = 0.5f;
     g.vlen = 0;
     g.slen = 0;
     g.ilen = 0;
     g.early_z_ok = 1;
     g.frame_batches = 0;
     g.in_frame = 1;
+
 }
 
 static void close_batch(void)
@@ -624,6 +638,58 @@ static int open_batch(const struct batch_key *k, int nv, int ni)
         cl_clip_window(c, k->clip[0], k->clip[1], k->clip[2], k->clip[3]);
         memcpy(g.last_clip, k->clip, sizeof(k->clip));
     }
+    /* NV-mode vertices carry absolute screen positions: no viewport offset */
+    if (memcmp(k->vpoff, g.last_vpoff, sizeof(k->vpoff))) {
+        cl_viewport_offset(c, k->vpoff[0], k->vpoff[1]);
+        memcpy(g.last_vpoff, k->vpoff, sizeof(k->vpoff));
+    }
+    if (k->gl) {
+        /* the clipper recomputes Xs, Ys, Zs of the vertices it creates */
+        if (k->u[16] != g.last_cxy[0] || k->u[17] != g.last_cxy[1]) {
+            cl_clipper_xy_scaling(c, k->u[16], k->u[17]);
+            g.last_cxy[0] = k->u[16]; g.last_cxy[1] = k->u[17];
+        }
+        if (k->u[18] != g.last_cz[0] || k->u[19] != g.last_cz[1]) {
+            cl_clipper_z_scaling(c, k->u[18], k->u[19]);
+            g.last_cz[0] = k->u[18]; g.last_cz[1] = k->u[19];
+        }
+        if (g.slen + 160 > SBUF_SIZE) {
+            WARN_ONCE("state buffer full, dropping geometry\n");
+            return -1;
+        }
+        /* GL shader state record (16-byte aligned, 2 attribute arrays),
+         * then FS uniforms, then the VS/CS uniform block */
+        int nvary = nvary_of(k->fs);
+        uint8_t *rec = g.sstage + g.slen;
+        uint32_t rec_bus = g.sbo[slot].bus + g.slen;
+        uint32_t fsu = rec_bus + 64, vsu = fsu + 16, vtx = g.vbo[slot].bus + g.vlen, w;
+        memset(rec, 0, 64);
+        rec[0] = 1 | 4;                     /* single-threaded FS, clipping on */
+        rec[3] = nvary;
+        memcpy(rec + 4, &g.fs_addr[k->fs], 4);
+        memcpy(rec + 8, &fsu, 4);
+        rec[14] = 0x3;                      /* VS reads arrays 0 and 1 */
+        rec[15] = stride;
+        memcpy(rec + 16, &g.vs_addr[nvary], 4);
+        memcpy(rec + 20, &vsu, 4);
+        rec[26] = 0x1;                      /* CS reads array 0 */
+        rec[27] = 12;
+        memcpy(rec + 28, &g.cs_addr, 4);
+        memcpy(rec + 32, &vsu, 4);
+        memcpy(rec + 36, &vtx, 4);          /* array 0: x, y, z */
+        rec[40] = 12 - 1; rec[41] = stride; rec[42] = 0; rec[43] = 0;
+        w = vtx + 12;                       /* array 1: the varyings */
+        memcpy(rec + 44, &w, 4);
+        rec[48] = 4 * nvary - 1; rec[49] = stride; rec[50] = 12; rec[51] = 0;
+        memcpy(rec + 64, &k->p0, 4);
+        memcpy(rec + 68, &k->p1, 4);
+        memcpy(rec + 72, &k->p0b, 4);
+        memcpy(rec + 76, &k->p1b, 4);
+        memcpy(rec + 80, k->u, sizeof(k->u));
+        g.slen += 160;
+        cl_gl_shader_state(c, rec_bus, 2);
+        goto opened;
+    }
     /* NV shader state record (16-byte aligned) followed by the uniforms */
     uint8_t *rec = g.sstage + g.slen;
     uint32_t rec_bus = g.sbo[slot].bus + g.slen;
@@ -641,6 +707,7 @@ static int open_batch(const struct batch_key *k, int nv, int ni)
     memcpy(rec + 28, &k->p1b, 4);
     g.slen += 32;
     cl_nv_shader_state(c, rec_bus);
+opened:
     g.key = *k;
     g.batch_open = 1;
     g.batch_verts = 0;
@@ -930,6 +997,158 @@ static void make_key(struct batch_key *k, int *nv_out)
     *nv_out = nvary_of(fs);
 }
 
+/* Read index i of a draw (or first + i without an index array). */
+static inline int draw_index(const void *indices, GLenum itype, int first, int i)
+{
+    if (!indices)
+        return first + i;
+    return itype == GL_UNSIGNED_SHORT ? ((const uint16_t *)indices)[i] :
+           itype == GL_UNSIGNED_BYTE ? ((const uint8_t *)indices)[i] :
+           (int)((const uint32_t *)indices)[i];
+}
+
+static inline const float *array_f32(const struct array *a, int i, int size)
+{
+    if (a->type != GL_FLOAT || a->size != size)
+        return NULL;
+    return (const float *)((const uint8_t *)a->ptr + (size_t)i * (a->stride ? a->stride : 4 * size));
+}
+
+/* GL mode: hand the GPU the untransformed vertices lo..hi of the draw; the
+ * coordinate and vertex shaders transform them and the hardware clips,
+ * culls and applies the viewport. */
+static void draw_gpu(GLenum mode, int count, const void *indices, GLenum itype, int first,
+                     struct batch_key *k, int lo, int n)
+{
+    /* culling in hardware: GL front faces are counter-clockwise, which the
+     * y flip into the top-down framebuffer makes clockwise */
+    k->cfg &= ~(CFG_ENABLE_FORWARD_FACING | CFG_ENABLE_REVERSE_FACING);
+    k->cfg |= CFG_CLOCKWISE;
+    if (!g.cull)
+        k->cfg |= CFG_ENABLE_FORWARD_FACING | CFG_ENABLE_REVERSE_FACING;
+    else if (g.cull_mode == GL_BACK)
+        k->cfg |= CFG_ENABLE_FORWARD_FACING;
+    else if (g.cull_mode == GL_FRONT)
+        k->cfg |= CFG_ENABLE_REVERSE_FACING;
+    else
+        return;                               /* GL_FRONT_AND_BACK */
+    k->gl = 1;
+    mat4 mvp;
+    mat_mul(&mvp, &g.proj[g.proj_top], &g.mv[g.mv_top]);
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++)
+            k->u[r * 4 + c] = mvp.m[c * 4 + r];
+    int vw = g.vp[2] > 0 ? g.vp[2] : 1, vh = g.vp[3] > 0 ? g.vp[3] : 1;
+    k->u[16] = vw * 8.0f;                     /* half width in 1/16 pixel */
+    k->u[17] = -vh * 8.0f;                    /* y down */
+    k->u[18] = (g.dr_far - g.dr_near) * 0.5f;
+    k->u[19] = (g.dr_far + g.dr_near) * 0.5f;
+    k->vpoff[0] = (int16_t)lrintf((g.vp[0] + vw * 0.5f) * 16);
+    k->vpoff[1] = (int16_t)lrintf((g.h - g.vp[1] - vh * 0.5f) * 16);
+    /* GL clips to the viewport; the hardware clips to the clip window */
+    int x0 = k->clip[0], y0 = k->clip[1], x1 = x0 + k->clip[2], y1 = y0 + k->clip[3];
+    int vx0 = g.vp[0], vy0 = g.h - g.vp[1] - vh;
+    if (vx0 > x0) x0 = vx0;
+    if (vy0 > y0) y0 = vy0;
+    if (vx0 + vw < x1) x1 = vx0 + vw;
+    if (vy0 + vh < y1) y1 = vy0 + vh;
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    k->clip[0] = x0; k->clip[1] = y0; k->clip[2] = x1 - x0; k->clip[3] = y1 - y0;
+
+    int ni;
+    switch (mode) {
+    case GL_TRIANGLES: ni = count / 3 * 3; break;
+    case GL_QUADS: ni = count / 4 * 6; break;
+    default: ni = count >= 3 ? 3 * (count - 2) : 0;
+    }
+    if (!ni)
+        return;
+    frame_poll(&g.fr);                        /* start the last frame's render if the GPU is free */
+    if (open_batch(k, n, ni))
+        return;
+    g.stats.xf_verts += n;
+    g.stats.draws++;
+    g.stats.tris += ni / 3;
+
+    /* vertices: x, y, z, then the varyings in the fragment shader's order */
+    int nv = nvary_of(k->fs);
+    uint32_t base = g.batch_verts;
+    float *o = (float *)(g.vstage + g.vlen);
+    static const float def_pos[4] = { 0, 0, 0, 1 }, def_tc[2] = { 0, 0 };
+    int ftex = !!(k->fs & FS_TEX), ftex2 = !!(k->fs & FS_TEX2), fcol = !!(k->fs & FS_COL);
+    for (int i = 0; i < n; i++) {
+        int ix = lo + i;
+        const float *f = array_f32(&g.va, ix, 3);
+        if (f) {
+            o[0] = f[0]; o[1] = f[1]; o[2] = f[2];
+        } else if (g.va.size == 4) {              /* homogeneous: w folded in */
+            float p[4];
+            fetch(&g.va, ix, p, 4, def_pos, 0);
+            float iw = p[3] ? 1.0f / p[3] : 1.0f;
+            o[0] = p[0] * iw; o[1] = p[1] * iw; o[2] = p[2] * iw;
+        } else {
+            fetch(&g.va, ix, o, 3, def_pos, 0);
+        }
+        o += 3;
+        if (ftex) {
+            if (!g.ta[0].enabled) o[0] = o[1] = 0;
+            else if ((f = array_f32(&g.ta[0], ix, 2))) { o[0] = f[0]; o[1] = f[1]; }
+            else fetch(&g.ta[0], ix, o, 2, def_tc, 0);
+            o += 2;
+        }
+        if (ftex2) {
+            if (!g.ta[1].enabled) o[0] = o[1] = 0;
+            else if ((f = array_f32(&g.ta[1], ix, 2))) { o[0] = f[0]; o[1] = f[1]; }
+            else fetch(&g.ta[1], ix, o, 2, def_tc, 0);
+            o += 2;
+        }
+        if (fcol) {
+            if (g.ca.enabled) fetch(&g.ca, ix, o, 4, g.color, 1);
+            else memcpy(o, g.color, 16);
+            o += 4;
+        }
+    }
+    g.vlen += (uint32_t)(12 + 4 * nv) * n;
+    g.batch_verts += n;
+
+    /* indices as a triangle list; strips keep their alternating winding */
+    uint16_t *d = g.istage + g.ilen;
+    int b = (int)base - lo;
+#define I(i) (uint16_t)(draw_index(indices, itype, first, i) + b)
+    switch (mode) {
+    case GL_TRIANGLES:
+        if (indices && itype == GL_UNSIGNED_SHORT) {
+            const uint16_t *src = indices;
+            for (int i = 0; i < ni; i++)
+                d[i] = (uint16_t)(src[i] + b);
+        } else {
+            for (int i = 0; i < ni; i++)
+                d[i] = I(i);
+        }
+        break;
+    case GL_TRIANGLE_STRIP:
+        for (int i = 0; i + 2 < count; i++, d += 3) {
+            if (i & 1) { d[0] = I(i + 1); d[1] = I(i); }
+            else { d[0] = I(i); d[1] = I(i + 1); }
+            d[2] = I(i + 2);
+        }
+        break;
+    case GL_QUADS:
+        for (int i = 0; i + 3 < count; i += 4, d += 6) {
+            d[0] = I(i); d[1] = I(i + 1); d[2] = I(i + 2);
+            d[3] = I(i); d[4] = I(i + 2); d[5] = I(i + 3);
+        }
+        break;
+    default:                                  /* fan, polygon */
+        for (int i = 1; i + 1 < count; i++, d += 3) {
+            d[0] = I(0); d[1] = I(i); d[2] = I(i + 1);
+        }
+    }
+#undef I
+    g.ilen += ni;
+}
+
 static void draw_inner(GLenum mode, int count, const void *indices, GLenum itype, int first);
 static void draw(GLenum mode, int count, const void *indices, GLenum itype, int first)
 {
@@ -968,6 +1187,17 @@ static void draw_inner(GLenum mode, int count, const void *indices, GLenum itype
         }
     }
     int n = hi - lo + 1;
+    /* The binner loses the primitives of the next job after the shader
+     * state switches between NV and GL mode (in either direction; found by
+     * tests/gl_test.c), so GPU mode never falls back to NV mode. */
+    if (!g.cpu_verts) {
+        if (n > MAX_BATCH_VERTS) {
+            WARN_ONCE("draw spans more than %d vertices, not drawn\n", MAX_BATCH_VERTS);
+            return;
+        }
+        draw_gpu(mode, count, indices, itype, first, &k, lo, n);
+        return;
+    }
     if (n > xf_cap) {
         xf_cap = n + 1024;
         xf = realloc(xf, xf_cap * sizeof(*xf));
@@ -1089,7 +1319,27 @@ void glClear(GLbitfield mask)
     g.vp[0] = 0; g.vp[1] = 0; g.vp[2] = g.w; g.vp[3] = g.h;
     g.dr_near = 0; g.dr_far = 1;
     setup_viewport();
-    if (!open_batch(&k, 4, 6)) {
+    if (!g.cpu_verts) {
+        /* the same quad in GL mode: identity matrices, colour from g.color */
+        static const float pos[12] = { -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1 };
+        struct array save_va = g.va, save_ca = g.ca;
+        float save_color[4];
+        memcpy(save_color, g.color, sizeof(save_color));
+        int save_cull = g.cull, save_mv = g.mv_top, save_proj = g.proj_top;
+        mat4 save_mvm = g.mv[g.mv_top], save_pm = g.proj[g.proj_top];
+        g.va = (struct array){ 1, 3, GL_FLOAT, 0, pos };
+        g.ca.enabled = 0;
+        if (mask & GL_COLOR_BUFFER_BIT) memcpy(g.color, g.clear_color, 16);
+        else memset(g.color, 0, 16);
+        g.cull = 0;
+        mat_identity(&g.mv[g.mv_top]);
+        mat_identity(&g.proj[g.proj_top]);
+        draw_gpu(GL_TRIANGLE_FAN, 4, NULL, 0, 0, &k, 0, 4);
+        g.va = save_va; g.ca = save_ca;
+        memcpy(g.color, save_color, sizeof(save_color));
+        g.cull = save_cull;
+        g.mv[save_mv] = save_mvm; g.proj[save_proj] = save_pm;
+    } else if (!open_batch(&k, 4, 6)) {
         uint16_t ix[4];
         for (int i = 0; i < 4; i++) {
             project(&q[i]);
@@ -1216,6 +1466,25 @@ void v3dgl_get_stats(struct v3dgl_stats *s) { *s = g.stats; }
 
 /* ---------------------------------------------------------------- init */
 
+/* The first job after the binner last saw the other kind of shader state
+ * (NV vs GL mode, possibly in an earlier process) loses its primitives.
+ * Absorb that with one throwaway frame holding a one-pixel triangle. */
+static void warm_up(void)
+{
+    static const float tri[9] = { -1, -1, 0, -0.99f, -1, 0, -1, -0.99f, 0 };
+    struct array save_va = g.va;
+    int save_vp[4];
+    memcpy(save_vp, g.vp, sizeof(save_vp));
+    g.va = (struct array){ 1, 3, GL_FLOAT, 0, tri };
+    g.vp[0] = 0; g.vp[1] = 0; g.vp[2] = g.w; g.vp[3] = g.h;
+    draw(GL_TRIANGLES, 3, NULL, 0, 0);
+    v3dgl_swap();
+    frame_finish(&g.fr);
+    g.va = save_va;
+    memcpy(g.vp, save_vp, sizeof(save_vp));
+    memset(&g.stats, 0, sizeof(g.stats));
+}
+
 int v3dgl_init(int width, int height)
 {
     if (g.up)
@@ -1228,7 +1497,7 @@ int v3dgl_init(int width, int height)
     o.tile_alloc_size = 4u << 20;
     o.overspill_size = 2u << 20;
     o.fb_per_slot = 1;
-    o.deferred = 1;
+    o.deferred = !getenv("V3DGL_NO_DEFER");
     if (frame_init_opts(&g.fr, &g.v, width, height, &o))
         return -1;
     g.w = width;
@@ -1238,9 +1507,22 @@ int v3dgl_init(int width, int height)
     uint32_t total = 0;
     for (int i = 0; i < FS_VARIANTS; i++)
         total += (fs_fixed[i].size + 15) & ~15u;
+    total += (sizeof(cs_fixed) + 15) & ~15u;
+    for (int i = 0; i < 9; i++)
+        total += (vs_fixed[i].size + 15) & ~15u;
     if (v3d_bo_alloc(&g.v, &g.code, total, 4096))
         return -1;
     uint32_t off = 0;
+    v3d_bo_write(&g.code, off, cs_fixed, sizeof(cs_fixed));
+    g.cs_addr = g.code.bus + off;
+    off += (sizeof(cs_fixed) + 15) & ~15u;
+    for (int i = 0; i < 9; i++) {
+        if (!vs_fixed[i].code)
+            continue;
+        v3d_bo_write(&g.code, off, vs_fixed[i].code, vs_fixed[i].size);
+        g.vs_addr[i] = g.code.bus + off;
+        off += (vs_fixed[i].size + 15) & ~15u;
+    }
     for (int i = 0; i < FS_VARIANTS; i++) {
         if (!fs_fixed[i].code)
             continue;
@@ -1273,7 +1555,9 @@ int v3dgl_init(int width, int height)
     g.unpack_align = 4;
     g.trace = getenv("V3DGL_TRACE") != NULL;
     g.no_early_z = getenv("V3DGL_NO_EARLY_Z") != NULL;
+    g.cpu_verts = getenv("V3DGL_CPU_VERTS") != NULL;
     g.up = 1;
+    warm_up();
     return 0;
 }
 

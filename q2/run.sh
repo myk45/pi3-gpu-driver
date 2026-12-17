@@ -48,11 +48,11 @@ mkdir -p "$HOME/.local/share"
 cd "$YQ2/release"
 exec sudo sh -c '
     exec 3<>/dev/mem 4</dev/vcio
-    uid=$1 gid=$2 home=$3 stream=$4 stats=$5 dump=$6 dumpdir=$7; shift 7
+    uid=$1 gid=$2 home=$3 stream=$4 stats=$5 dump=$6 dumpdir=$7 cpuverts=$8; shift 8
     exec env -i PATH=/usr/bin:/bin HOME="$home" V3D_MEMFD=3 V3D_MBOXFD=4 SDL_VIDEODRIVER=offscreen \
         V3D_STREAM="$stream" V3DGL_STATS="$stats" V3D_STREAM_STATS="$stats" FRAMEDUMP="$dump" FRAMEDUMP_DIR="$dumpdir" \
-        setpriv --reuid="$uid" --regid="$gid" --init-groups ./quake2 "$@"
-' sh "$(id -u)" "$(id -g)" "$HOME" "$STREAM" "${V3DGL_STATS:-}" "${FRAMEDUMP:-}" "${FRAMEDUMP_DIR:-.}" \
+        ${cpuverts:+V3DGL_CPU_VERTS=1} setpriv --reuid="$uid" --regid="$gid" --init-groups ./quake2 "$@"
+' sh "$(id -u)" "$(id -g)" "$HOME" "$STREAM" "${V3DGL_STATS:-}" "${FRAMEDUMP:-}" "${FRAMEDUMP_DIR:-.}" "${V3DGL_CPU_VERTS:-}" \
     -datadir "$Q2DATA" +set vid_renderer v3d +set r_mode -1 \
     +set r_customwidth "$W" +set r_customheight "$H" +set vid_fullscreen 0 \
     +set s_initsound 0 +set r_vsync 0 $ARGS "$@"

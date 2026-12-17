@@ -28,8 +28,11 @@ $(B)/sgemm: apps/sgemm.c $(CORE) $(HDRS) | $(B)
 $(B)/fs_fixed.h: tools/gen_fs.py tools/qpuasm.py | $(B)
 	python3 tools/gen_fs.py $@
 
+$(B)/vs_fixed.h: tools/gen_vs.py tools/qpuasm.py | $(B)
+	python3 tools/gen_vs.py $@
+
 GL_SRC  = gl/v3dgl.c $(CORE)
-GL_HDRS = gl/v3dgl.h $(B)/fs_fixed.h $(HDRS)
+GL_HDRS = gl/v3dgl.h $(B)/fs_fixed.h $(B)/vs_fixed.h $(HDRS)
 
 $(B)/gl_test: tests/gl_test.c $(GL_SRC) $(GL_HDRS) | $(B)
 	$(CC) $(CFLAGS) -I$(B) -o $@ $< $(GL_SRC) $(LDLIBS)
