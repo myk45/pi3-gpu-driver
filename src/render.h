@@ -29,7 +29,19 @@ struct frame_slot {
     struct v3d_bo tsda;        /* tile state data array */
     struct v3d_bo overspill;   /* extra binner memory */
     struct v3d_bo bcl_bo, rcl_bo;
+    struct v3d_bo fb;          /* own colour buffer (fb_per_slot only) */
 };
+
+/* Buffer sizes; frame_init() uses frame_default_opts. */
+struct frame_opts {
+    uint32_t cl_size;          /* binning / rendering control list buffers */
+    uint32_t tile_alloc_size;  /* binner tile list memory */
+    uint32_t overspill_size;
+    int fb_per_slot;           /* each slot renders into its own buffer, so a
+                                  finished frame can be read while the next
+                                  one renders */
+};
+extern const struct frame_opts frame_default_opts;
 
 struct frame {
     struct v3d *v;
@@ -41,16 +53,33 @@ struct frame {
 
     struct v3d_bo fb;          /* colour buffer, linear RGBA8888 (BGRA bytes) */
     struct frame_slot slot[FRAME_SLOTS];
+    struct frame_opts opts;
     int cur;                   /* slot being built */
     int render_pending;        /* a submitted render has not been waited for */
     uint8_t render_target;     /* RFC value that marks it done */
     struct cl bin, rend;
+
+    /* called just before the GPU starts rendering into frame_fb(f, slot) */
+    void (*before_render)(void *ctx, int slot);
+    void *before_render_ctx;
 
     /* synchronous mode stats of the last frame */
     double bin_us, render_us;
 };
 
 int  frame_init(struct frame *f, struct v3d *v, int width, int height);
+int  frame_init_opts(struct frame *f, struct v3d *v, int width, int height,
+                     const struct frame_opts *o);
+/* Colour buffer the given slot renders into. */
+static inline struct v3d_bo *frame_fb(struct frame *f, int slot)
+{
+    return f->opts.fb_per_slot ? &f->slot[slot].fb : &f->fb;
+}
+/* Slot of the most recently submitted frame. */
+static inline int frame_prev_slot(const struct frame *f)
+{
+    return (f->cur + FRAME_SLOTS - 1) % FRAME_SLOTS;
+}
 void frame_fini(struct frame *f);
 void frame_begin(struct frame *f);
 static inline int frame_slot(const struct frame *f) { return f->cur; }

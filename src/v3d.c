@@ -2,6 +2,7 @@
 #include "mbox.h"
 
 #include <fcntl.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -30,7 +31,17 @@ static volatile void *map_phys(int memfd, uint32_t phys, uint32_t size)
 int v3d_open(struct v3d *v)
 {
     memset(v, 0, sizeof(*v));
-    v->memfd = open("/dev/mem", O_RDWR | O_SYNC);
+    /* A launcher running as root may open /dev/mem, drop privileges and
+     * pass the descriptor down (q2/run.sh does this for Quake II, which
+     * refuses to run as root). */
+    const char *inherited = getenv("V3D_MEMFD");
+    if (inherited) {
+        v->memfd = dup(atoi(inherited));
+        if (v->memfd >= 0)
+            fcntl(v->memfd, F_SETFD, FD_CLOEXEC);
+    } else {
+        v->memfd = open("/dev/mem", O_RDWR | O_SYNC);
+    }
     if (v->memfd < 0) {
         perror("open /dev/mem (run as root)");
         return -1;
@@ -145,8 +156,46 @@ void v3d_bo_free(struct v3d *v, struct v3d_bo *bo)
 
 /* Device memory faults on unaligned access and memcpy may use unaligned or
  * DC ZVA tricks, so copy word by word through volatile pointers. */
+/* Bulk copies to and from the device mapping use aligned 128-bit NEON
+ * accesses where possible: each access is one bus transaction on uncached
+ * memory, so 16-byte accesses move data ~4x faster than 32-bit ones. */
+#ifdef __aarch64__
+#include <arm_neon.h>
+static size_t copy_out_16(volatile void *dst, const uint8_t *src, size_t len)
+{
+    if (((uintptr_t)dst & 15) || len < 16)
+        return 0;
+    size_t n = len & ~(size_t)15;
+    uint32_t *d = (uint32_t *)dst;
+    for (size_t i = 0; i < n; i += 16) {
+        uint32x4_t v = vreinterpretq_u32_u8(vld1q_u8(src + i));
+        __asm__ volatile("str %q0, [%1]" :: "w"(v), "r"((char *)d + i) : "memory");
+    }
+    return n;
+}
+static size_t copy_in_16(uint8_t *dst, volatile const void *src, size_t len)
+{
+    if (((uintptr_t)src & 15) || len < 16)
+        return 0;
+    size_t n = len & ~(size_t)15;
+    for (size_t i = 0; i < n; i += 16) {
+        uint32x4_t v;
+        __asm__ volatile("ldr %q0, [%1]" : "=w"(v) : "r"((const char *)src + i) : "memory");
+        vst1q_u8(dst + i, vreinterpretq_u8_u32(v));
+    }
+    return n;
+}
+#else
+static size_t copy_out_16(volatile void *d, const uint8_t *s, size_t l) { (void)d; (void)s; (void)l; return 0; }
+static size_t copy_in_16(uint8_t *d, volatile const void *s, size_t l) { (void)d; (void)s; (void)l; return 0; }
+#endif
+
 void v3d_bo_write(struct v3d_bo *bo, uint32_t offset, const void *src, size_t len)
 {
+    size_t done = copy_out_16((volatile char *)bo->map + offset, src, len);
+    offset += done;
+    src = (const uint8_t *)src + done;
+    len -= done;
     volatile uint32_t *d = (volatile uint32_t *)((volatile char *)bo->map + offset);
     const uint8_t *s = src;
     size_t words = len / 4;
@@ -164,6 +213,10 @@ void v3d_bo_write(struct v3d_bo *bo, uint32_t offset, const void *src, size_t le
 
 void v3d_bo_read(struct v3d_bo *bo, uint32_t offset, void *dst, size_t len)
 {
+    size_t done = copy_in_16(dst, (volatile char *)bo->map + offset, len);
+    offset += done;
+    dst = (uint8_t *)dst + done;
+    len -= done;
     volatile const uint32_t *s =
         (volatile const uint32_t *)((volatile char *)bo->map + offset);
     uint8_t *d = dst;

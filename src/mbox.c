@@ -1,6 +1,7 @@
 #include "mbox.h"
 
 #include <fcntl.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -24,7 +25,9 @@
 
 int mbox_open(void)
 {
-    int fd = open("/dev/vcio", 0);
+    /* inherited from a privileged launcher, like V3D_MEMFD (see v3d_open) */
+    const char *inherited = getenv("V3D_MBOXFD");
+    int fd = inherited ? dup(atoi(inherited)) : open("/dev/vcio", 0);
     if (fd < 0)
         perror("open /dev/vcio");
     return fd;

@@ -4,13 +4,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define TILE_ALLOC_SIZE  (2u << 20)
-#define OVERSPILL_SIZE   (1u << 20)
-#define CL_BO_SIZE       (256u << 10)
+const struct frame_opts frame_default_opts = {
+    .cl_size = 256u << 10, .tile_alloc_size = 2u << 20, .overspill_size = 1u << 20,
+};
 
 int frame_init(struct frame *f, struct v3d *v, int width, int height)
 {
+    return frame_init_opts(f, v, width, height, &frame_default_opts);
+}
+
+int frame_init_opts(struct frame *f, struct v3d *v, int width, int height,
+                    const struct frame_opts *o)
+{
     memset(f, 0, sizeof(*f));
+    f->opts = *o;
     f->v = v;
     f->width = width;
     f->height = height;
@@ -20,15 +27,17 @@ int frame_init(struct frame *f, struct v3d *v, int width, int height)
     f->clear_z = 0xffffff;
     f->config_bits = CFG_ENABLE_FORWARD_FACING | CFG_ENABLE_REVERSE_FACING |
                      CFG_DEPTH_FUNC(DEPTH_ALWAYS);
-    if (v3d_bo_alloc(v, &f->fb, width * height * 4, 4096))
+    if (!o->fb_per_slot && v3d_bo_alloc(v, &f->fb, width * height * 4, 4096))
         return -1;
     for (int i = 0; i < FRAME_SLOTS; i++) {
         struct frame_slot *s = &f->slot[i];
-        if (v3d_bo_alloc(v, &s->tile_alloc, TILE_ALLOC_SIZE, 4096) ||
+        if (v3d_bo_alloc(v, &s->tile_alloc, o->tile_alloc_size, 4096) ||
             v3d_bo_alloc(v, &s->tsda, 48 * f->tiles_x * f->tiles_y, 4096) ||
-            v3d_bo_alloc(v, &s->overspill, OVERSPILL_SIZE, 4096) ||
-            v3d_bo_alloc(v, &s->bcl_bo, CL_BO_SIZE, 4096) ||
-            v3d_bo_alloc(v, &s->rcl_bo, CL_BO_SIZE, 4096))
+            v3d_bo_alloc(v, &s->overspill, o->overspill_size, 4096) ||
+            v3d_bo_alloc(v, &s->bcl_bo, o->cl_size, 4096) ||
+            v3d_bo_alloc(v, &s->rcl_bo, o->cl_size, 4096))
+            return -1;
+        if (o->fb_per_slot && v3d_bo_alloc(v, &s->fb, width * height * 4, 4096))
             return -1;
     }
     cl_init(&f->bin, 16384);
@@ -44,7 +53,7 @@ void frame_fini(struct frame *f)
     for (int i = 0; i < FRAME_SLOTS; i++) {
         struct frame_slot *s = &f->slot[i];
         struct v3d_bo *bos[] = { &s->tile_alloc, &s->tsda, &s->overspill,
-                                 &s->bcl_bo, &s->rcl_bo };
+                                 &s->bcl_bo, &s->rcl_bo, &s->fb };
         for (unsigned k = 0; k < sizeof(bos) / sizeof(bos[0]); k++)
             if (bos[k]->handle)
                 v3d_bo_free(f->v, bos[k]);
@@ -77,7 +86,7 @@ static void build_render_list(struct frame *f, struct frame_slot *s)
     struct cl *c = &f->rend;
     cl_reset(c);
     cl_clear_colors(c, f->clear_color, f->clear_z, 0, 0);
-    cl_tile_rendering_mode_config(c, f->fb.bus, f->width, f->height,
+    cl_tile_rendering_mode_config(c, frame_fb(f, f->cur)->bus, f->width, f->height,
                                   RENDER_FMT_RGBA8888 | RENDER_MEM_LINEAR);
     /* The first tile store of a frame needs a preceding dummy store. */
     cl_tile_coordinates(c, 0, 0);
@@ -112,7 +121,7 @@ int frame_submit(struct frame *f)
 
     cl_u8(&f->bin, CL_FLUSH);
     build_render_list(f, s);
-    if (f->bin.len > CL_BO_SIZE || f->rend.len > CL_BO_SIZE) {
+    if (f->bin.len > f->opts.cl_size || f->rend.len > f->opts.cl_size) {
         fprintf(stderr, "frame: control list too large\n");
         return -1;
     }
@@ -138,6 +147,8 @@ int frame_submit(struct frame *f)
     if (frame_finish(f))                 /* render thread must be idle */
         return -1;
     double t2 = v3d_now();
+    if (f->before_render)
+        f->before_render(f->before_render_ctx, f->cur);
     f->render_target = v3d_count(v, 1) + 1;
     v3d_submit_cl(v, 1, s->rcl_bo.bus, s->rcl_bo.bus + f->rend.len);
     f->render_pending = 1;
@@ -168,7 +179,7 @@ int frame_save_png(struct frame *f, const char *path)
     int n = f->width * f->height;
     uint32_t *px = malloc(n * 4);
     uint8_t *rgba = malloc(n * 4);
-    v3d_bo_read(&f->fb, 0, px, n * 4);
+    v3d_bo_read(frame_fb(f, frame_prev_slot(f)), 0, px, n * 4);
     for (int i = 0; i < n; i++) {             /* word = 0xAARRGGBB */
         rgba[i * 4 + 0] = px[i] >> 16;
         rgba[i * 4 + 1] = px[i] >> 8;
