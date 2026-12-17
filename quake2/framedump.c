@@ -3,7 +3,7 @@
  * FRAMEDUMP="n1,n2,..." (counting buffer swaps from 0) to
  * FRAMEDUMP_DIR/frame_<n>.ppm. ref_v3d.so understands the same variables.
  *
- *   cc -O2 -shared -fPIC -o framedump.so q2/framedump.c -ldl
+ *   cc -O2 -shared -fPIC -o framedump.so quake2/framedump.c -ldl
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>

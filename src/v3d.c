@@ -32,7 +32,7 @@ int v3d_open(struct v3d *v)
 {
     memset(v, 0, sizeof(*v));
     /* A launcher running as root may open /dev/mem, drop privileges and
-     * pass the descriptor down (q2/run.sh does this for Quake II, which
+     * pass the descriptor down (quake2/run.sh does this for Quake II, which
      * refuses to run as root). */
     const char *inherited = getenv("V3D_MEMFD");
     if (inherited) {

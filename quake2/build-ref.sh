@@ -7,10 +7,10 @@
 #
 #   git clone https://github.com/yquake2/yquake2 ~/q2/yquake2
 #   make -C ~/q2/yquake2 WITH_SDL3=no WITH_OPENAL=no WITH_CURL=no
-#   q2/build-ref.sh ~/q2/yquake2
+#   quake2/build-ref.sh ~/q2/yquake2
 #
 # The renderer's own objects are linked as built, except gl1_sdl.o (its
-# SDL/OpenGL context glue), which q2/ref_v3d.c replaces. The resulting
+# SDL/OpenGL context glue), which quake2/ref_v3d.c replaces. The resulting
 # ref_v3d.so is installed next to the quake2 binary.
 set -e
 YQ2=$(cd "${1:-$HOME/q2/yquake2}" && pwd)
@@ -24,13 +24,13 @@ OUT="$YQ2/release/ref_v3d.so"
 make -C "$ROOT" -s build/libv3dgl.a
 
 CFLAGS="-O2 -Wall -fPIC -fno-strict-aliasing -fwrapv -fvisibility=hidden -mcpu=cortex-a53 -DYQ2OSTYPE=\"Linux\" -DYQ2ARCH=\"$(uname -m)\""
-mkdir -p "$ROOT/build/q2"
-cc $CFLAGS $(sdl2-config --cflags) -I"$YQ2/src/client/refresh/gl1" -I"$ROOT/gl" -I"$ROOT/q2" \
-    -c "$ROOT/q2/ref_v3d.c" -o "$ROOT/build/q2/ref_v3d.o"
-cc $CFLAGS -c "$ROOT/q2/stream.c" -o "$ROOT/build/q2/stream.o"
+mkdir -p "$ROOT/build/quake2"
+cc $CFLAGS $(sdl2-config --cflags) -I"$YQ2/src/client/refresh/gl1" -I"$ROOT/gl" -I"$ROOT/quake2" \
+    -c "$ROOT/quake2/ref_v3d.c" -o "$ROOT/build/quake2/ref_v3d.o"
+cc $CFLAGS -c "$ROOT/quake2/stream.c" -o "$ROOT/build/quake2/stream.o"
 
 OBJS=$(find "$OBJ" -name '*.o' ! -name gl1_sdl.o ! -path '*glad*' | sort)
-cc -shared -o "$OUT" $OBJS "$ROOT/build/q2/ref_v3d.o" "$ROOT/build/q2/stream.o" \
+cc -shared -o "$OUT" $OBJS "$ROOT/build/quake2/ref_v3d.o" "$ROOT/build/quake2/stream.o" \
     "$ROOT/build/libv3dgl.a" $(sdl2-config --libs) -ljpeg -lpthread -lm
 
 # every GL function the renderer calls must come from v3dgl, not libGL

@@ -3,7 +3,7 @@
  * The GL1 renderer keeps its platform glue in gl1_sdl.c (create an SDL GL
  * context, swap buffers, look up GL entry points). This file provides the
  * same RI_* functions on top of this repo's GL layer instead, plus frame
- * streaming to a browser. q2/build-ref.sh links it with the renderer's other
+ * streaming to a browser. quake2/build-ref.sh links it with the renderer's other
  * objects into ref_v3d.so; select it with +set vid_renderer v3d.
  *
  * Environment:
@@ -12,7 +12,7 @@
  *   V3D_STREAM_Q=n       JPEG quality (default 75)
  *   V3DGL_STATS=1        print frame statistics every 5 seconds
  *   FRAMEDUMP=n1,n2,...  write those frames (counting from 0) as
- *   FRAMEDUMP_DIR=dir    dir/frame_<n>.ppm, like q2/framedump.c does for
+ *   FRAMEDUMP_DIR=dir    dir/frame_<n>.ppm, like quake2/framedump.c does for
  *                        OpenGL renderers
  */
 #include "header/local.h"

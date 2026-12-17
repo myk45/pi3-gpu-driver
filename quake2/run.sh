@@ -1,8 +1,8 @@
 #!/bin/sh
-# Run Yamagi Quake II with the v3d renderer (build it with q2/build-ref.sh).
+# Run Yamagi Quake II with the v3d renderer (build it with quake2/build-ref.sh).
 #
-#   q2/run.sh play [quake2 args]       play, streamed to http://<pi>:8080/
-#   q2/run.sh timedemo [quake2 args]   time the q2demo1 demo, no streaming
+#   quake2/run.sh play [quake2 args]       play, streamed to http://<pi>:8080/
+#   quake2/run.sh timedemo [quake2 args]   time the q2demo1 demo, no streaming
 #
 # The driver needs /dev/mem and /dev/vcio, but Quake II refuses to run as
 # root, so this opens both as root, drops back to the calling user and
