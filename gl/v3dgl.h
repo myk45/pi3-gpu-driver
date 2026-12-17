@@ -21,16 +21,17 @@ void v3dgl_shutdown(void);
  * when the *previous* frame has finished rendering. */
 int  v3dgl_swap(void);
 
-/* The most recently finished frame (the one before the last swap), as
- * width*height words 0xAARRGGBB, top row first. Copies into dst. Returns 0,
- * or -1 if no frame has finished yet. */
+/* The frame before the last swap, as width*height words 0xAARRGGBB, top
+ * row first; waits for it to finish rendering. Copies into dst. Returns 0,
+ * or -1 if there is no such frame. */
 int  v3dgl_read_last_frame(uint32_t *dst);
 
 /* Reading a finished frame from another thread (e.g. a video encoder):
  * take a ticket on the main thread right after v3dgl_swap(), then read it
  * anywhere. The GPU will not start rendering into a framebuffer while it is
  * being read; a ticket whose framebuffer has been reused already fails.
- * Returns a ticket >= 0, or -1 if no frame has finished yet. */
+ * The ticket is for the newest frame that has finished rendering (it never
+ * waits). Returns a ticket >= 0, or -1 if no frame has finished yet. */
 long v3dgl_frame_ticket(void);
 /* Copy the ticket's frame (as v3dgl_read_last_frame). 0, or -1 if stale. */
 int  v3dgl_read_ticket(long ticket, uint32_t *dst);

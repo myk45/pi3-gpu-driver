@@ -18,6 +18,10 @@ int frame_init_opts(struct frame *f, struct v3d *v, int width, int height,
 {
     memset(f, 0, sizeof(*f));
     f->opts = *o;
+    if (o->deferred && !o->fb_per_slot)
+        return -1;
+    f->nslots = o->deferred ? 3 : 2;
+    f->render_slot = f->prev_render_slot = f->bin_slot = -1;
     f->v = v;
     f->width = width;
     f->height = height;
@@ -29,7 +33,7 @@ int frame_init_opts(struct frame *f, struct v3d *v, int width, int height,
                      CFG_DEPTH_FUNC(DEPTH_ALWAYS);
     if (!o->fb_per_slot && v3d_bo_alloc(v, &f->fb, width * height * 4, 4096))
         return -1;
-    for (int i = 0; i < FRAME_SLOTS; i++) {
+    for (int i = 0; i < f->nslots; i++) {
         struct frame_slot *s = &f->slot[i];
         if (v3d_bo_alloc(v, &s->tile_alloc, o->tile_alloc_size, 4096) ||
             v3d_bo_alloc(v, &s->tsda, 48 * f->tiles_x * f->tiles_y, 4096) ||
@@ -50,7 +54,7 @@ void frame_fini(struct frame *f)
     frame_finish(f);
     if (f->fb.handle)
         v3d_bo_free(f->v, &f->fb);
-    for (int i = 0; i < FRAME_SLOTS; i++) {
+    for (int i = 0; i < f->nslots; i++) {
         struct frame_slot *s = &f->slot[i];
         struct v3d_bo *bos[] = { &s->tile_alloc, &s->tsda, &s->overspill,
                                  &s->bcl_bo, &s->rcl_bo, &s->fb };
@@ -102,7 +106,84 @@ static void build_render_list(struct frame *f, struct frame_slot *s)
         }
 }
 
+static int wait_render(struct frame *f);
+
+static void start_render(struct frame *f, int slot)
+{
+    struct v3d *v = f->v;
+    struct frame_slot *s = &f->slot[slot];
+    if (f->before_render)
+        f->before_render(f->before_render_ctx, slot);
+    f->render_target = v3d_count(v, 1) + 1;
+    v3d_submit_cl(v, 1, s->rcl_bo.bus, s->rcl_bo.bus + f->rend_len[slot]);
+    f->render_pending = 1;
+    f->prev_render_slot = f->render_slot;
+    f->render_slot = slot;
+}
+
+/* Has the last render started finished? Clears render_pending if so. */
+static int render_idle(struct frame *f)
+{
+    if (f->render_pending && v3d_count(f->v, 1) == f->render_target) {
+        __sync_synchronize();
+        f->render_pending = 0;
+    }
+    return !f->render_pending;
+}
+
+void frame_poll(struct frame *f)
+{
+    if (f->bin_slot < 0 || v3d_count(f->v, 0) != f->bin_target || !render_idle(f))
+        return;
+    __sync_synchronize();
+    start_render(f, f->bin_slot);
+    f->bin_slot = -1;
+}
+
+/* Deferred: wait for the binned frame and the render before it, then start
+ * its render. */
+static int kick_binned(struct frame *f)
+{
+    if (f->bin_slot < 0)
+        return 0;
+    if (v3d_wait_count(f->v, 0, f->bin_target, 1.0)) {
+        v3d_dump_status(f->v, "binning timeout");
+        return -1;
+    }
+    if (wait_render(f))
+        return -1;
+    start_render(f, f->bin_slot);
+    f->bin_slot = -1;
+    return 0;
+}
+
+int frame_wait_back(struct frame *f, int back)
+{
+    if (back < 1 || back > f->nslots)
+        return -1;
+    int slot = (f->cur + f->nslots - back) % f->nslots;
+    if (f->bin_slot == slot && kick_binned(f))
+        return -1;
+    if (f->render_slot == slot && wait_render(f))
+        return -1;
+    return slot;
+}
+
+int frame_newest_done(struct frame *f)
+{
+    if (render_idle(f))
+        return f->render_slot;
+    return f->prev_render_slot;
+}
+
 int frame_finish(struct frame *f)
+{
+    if (f->bin_slot >= 0 && kick_binned(f))   /* deferred: flush everything */
+        return -1;
+    return wait_render(f);
+}
+
+static int wait_render(struct frame *f)
 {
     if (!f->render_pending)
         return 0;
@@ -124,6 +205,27 @@ int frame_submit(struct frame *f)
     if (f->bin.len > f->opts.cl_size || f->rend.len > f->opts.cl_size) {
         fprintf(stderr, "frame: control list too large\n");
         return -1;
+    }
+    f->rend_len[f->cur] = f->rend.len;
+    if (f->opts.deferred) {
+        /* This slot was last used nslots frames ago; that render finished
+         * before the previous frame_submit() started the one after it. */
+        v3d_bo_write(&s->bcl_bo, 0, f->bin.data, f->bin.len);
+        v3d_bo_write(&s->rcl_bo, 0, f->rend.data, f->rend.len);
+        double t0 = v3d_now();
+        if (kick_binned(f))               /* binner idle, previous render started */
+            return -1;
+        double t1 = v3d_now();
+        v3d_flush_caches(v);
+        v3d_write(v, V3D_BPOA, s->overspill.bus);
+        v3d_write(v, V3D_BPOS, s->overspill.size);
+        f->bin_target = v3d_count(v, 0) + 1;
+        v3d_submit_cl(v, 0, s->bcl_bo.bus, s->bcl_bo.bus + f->bin.len);
+        f->bin_slot = f->cur;
+        f->bin_us = 0;
+        f->render_us = (t1 - t0) * 1e6;   /* time the CPU waited for the GPU */
+        f->cur = (f->cur + 1) % f->nslots;
+        return 0;
     }
     /* This slot's previous render finished before frame_submit() of the
      * frame after it returned, so its lists are free to overwrite. */
@@ -147,15 +249,11 @@ int frame_submit(struct frame *f)
     if (frame_finish(f))                 /* render thread must be idle */
         return -1;
     double t2 = v3d_now();
-    if (f->before_render)
-        f->before_render(f->before_render_ctx, f->cur);
-    f->render_target = v3d_count(v, 1) + 1;
-    v3d_submit_cl(v, 1, s->rcl_bo.bus, s->rcl_bo.bus + f->rend.len);
-    f->render_pending = 1;
+    start_render(f, f->cur);
     f->bin_us = (t1 - t0) * 1e6;
     f->render_us = (t2 - t1) * 1e6;      /* pipelined: time still waiting
                                             for the previous render */
-    f->cur = (f->cur + 1) % FRAME_SLOTS;
+    f->cur = (f->cur + 1) % f->nslots;
     return 0;
 }
 

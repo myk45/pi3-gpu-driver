@@ -403,7 +403,7 @@ static void pool_put(struct v3d_bo *bo, uint32_t last_used)
         g.pool = realloc(g.pool, g.cap_pool * sizeof(*g.pool));
     }
     g.pool[g.npool].bo = *bo;
-    g.pool[g.npool].free_at = last_used + 2;
+    g.pool[g.npool].free_at = last_used + frame_lag(&g.fr);
     g.npool++;
 }
 
@@ -535,7 +535,7 @@ static int tex_validate(struct texobj *t)
     if (!t->dirty && t->has_bo)
         return 0;
     uint32_t size = tex_layout_size(TEX_RGBA32R, t->w, t->h);
-    if (t->has_bo && (t->bo.size != size || t->last_serial + 2 > g.serial)) {
+    if (t->has_bo && (t->bo.size != size || t->last_serial + frame_lag(&g.fr) > g.serial)) {
         pool_put(&t->bo, t->last_serial);
         t->has_bo = 0;
     }
@@ -975,6 +975,7 @@ static void draw_inner(GLenum mode, int count, const void *indices, GLenum itype
         xf_slot = realloc(xf_slot, xf_cap * sizeof(*xf_slot));
     }
     xf_n = n;
+    frame_poll(&g.fr);                    /* start the last frame's render if the GPU is free */
     if (open_batch(&k, 0, 0))
         return;
     g.stats.xf_verts += n;
@@ -1148,9 +1149,11 @@ static void before_render(void *ctx, int slot)
 
 long v3dgl_frame_ticket(void)
 {
-    if (!g.up || g.submitted < 2)
+    if (!g.up)
         return -1;
-    int slot = frame_slot(&g.fr);
+    int slot = frame_newest_done(&g.fr);
+    if (slot < 0)
+        return -1;
     pthread_mutex_lock(&rd_mu);
     long t = rd_gen[slot] * FRAME_SLOTS + slot;
     pthread_mutex_unlock(&rd_mu);
@@ -1181,9 +1184,11 @@ int v3dgl_read_last_frame(uint32_t *dst)
 {
     if (!g.up || g.submitted < 2)
         return -1;
-    /* frame_submit() returned after the previous frame finished; it used
-     * the slot that the next frame will be built in */
-    v3d_bo_read(frame_fb(&g.fr, frame_slot(&g.fr)), 0, dst, (size_t)g.w * g.h * 4);
+    /* the frame before the last one swapped */
+    int slot = frame_wait_back(&g.fr, 2);
+    if (slot < 0)
+        return -1;
+    v3d_bo_read(frame_fb(&g.fr, slot), 0, dst, (size_t)g.w * g.h * 4);
     return 0;
 }
 
@@ -1223,6 +1228,7 @@ int v3dgl_init(int width, int height)
     o.tile_alloc_size = 4u << 20;
     o.overspill_size = 2u << 20;
     o.fb_per_slot = 1;
+    o.deferred = 1;
     if (frame_init_opts(&g.fr, &g.v, width, height, &o))
         return -1;
     g.w = width;

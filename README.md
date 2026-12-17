@@ -196,6 +196,9 @@ How the GL layer maps onto the hardware:
   discards mask the Z and colour writes.
 - Depth test and early-Z are done in hardware. Early-Z is used only while
   depth can only move nearer within the frame.
+- Swapping never waits on the GPU. It starts binning and returns; the frame's
+  render starts from the next frame's draw calls as soon as the GPU is free.
+  Three frame slots keep the CPU from writing memory the GPU still reads.
 - Textures go in the TMU's raster RGBA8888 format, and are copy-on-write: a
   texture changed mid-frame (Quake's dynamic lightmaps) moves to new memory,
   so draws already queued keep the old contents.
@@ -207,11 +210,28 @@ back in one session (2026-12-17):
 |---|---|
 | Yamagi software renderer (CPU only) | 44.3 |
 | Yamagi GL1 on stock Mesa vc4 | **152.4** (152.1 / 152.9 / 152.2) |
-| Yamagi GL1 on this driver | **144.1** (143.8 / 144.2 / 144.3) |
+| Yamagi GL1 on this driver | **146.3** (146.4 / 146.3 / 146.3) |
 
-That is about 95% of Mesa. The visible difference in where the time goes:
-Mesa runs the vertex work in vertex shaders on the QPUs, while here it costs
-about 3 ms of CPU per frame.
+That is 96% of Mesa: 6.83 ms per frame against 6.56 ms.
+
+**Where the gap is.** `perf` over the same four seconds of demo playback in
+each renderer, per frame:
+
+| CPU time per frame | Mesa | This driver |
+|---|---|---|
+| Quake II itself (renderer + engine) | 2.35 ms | 1.92 ms |
+| GL driver, user space | 2.74 ms | 4.28 ms |
+| Kernel | 0.42 ms | 0.06 ms |
+| Spinning on the GPU (before deferred submission) | 0 | 0.63 ms |
+| CPU idle, waiting for the GPU | ~1.1 ms | 0 |
+
+- Mesa's CPU is idle for part of each frame while it waits for the GPU.
+  Ours is never idle, so this driver is limited by CPU work.
+- The extra CPU work is the vertex path: transforming, clipping and writing
+  out every vertex (`draw_inner`, `draw_tri`). Mesa leaves that to vertex
+  shaders on the QPUs.
+- Moving vertex transforms onto the QPUs, as Mesa does, is the change most
+  likely to close the gap.
 
 How it got there, each step re-verified against Mesa as below:
 
@@ -223,6 +243,7 @@ How it got there, each step re-verified against Mesa as below:
 | Early-Z | 127.6 |
 | Multitexture lightmaps: one pass instead of two | 143.0 |
 | Batch state checked once per draw instead of once per triangle | 144.1 |
+| Deferred submission: the CPU no longer waits for binning or the previous render | 146.3 |
 
 **Correctness.** `FRAMEDUMP=100,200,...` makes both renderers write the same
 timedemo frames (timedemo advances exactly one demo frame per rendered
