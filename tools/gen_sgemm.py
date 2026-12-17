@@ -27,9 +27,9 @@ Registers
 
 The A stream is per job, k-major, rows interleaved in pair order:
   for k: A[0][k], A[12][k], A[1][k], A[13][k], ..., A[11][k], A[23][k]
-B rows are fetched through TMU0/TMU1 one k-step ahead (at most 2 requests
-in flight per TMU per QPU), so B needs a padding row after row q-1. Results go out through the VPM, one VDW DMA per
-16-word vector, under the global mutex.
+B rows are fetched through TMU0/TMU1 one k-step ahead, so B needs a padding
+row after row q-1 (two with --ahead2). Results go out through the VPM, one
+VDW DMA per row of C (2 VPM rows, 128 bytes), under the global mutex.
 
 Job uniforms: A stream address, B column base, C base (row0, col0), q,
 npairs, B row stride (bytes), C row stride (bytes), alpha, beta.
@@ -58,6 +58,13 @@ def pair(m):
         f'fadd {acc(prev_b, 1)}, {acc(prev_b, 1)}, ra31 ; fmul r0, r3, r2',
         f'fadd {acc(b, 0)}, {acc(b, 0)}, r0 ; fmul ra31, r4, r2',
     ]
+
+
+# dma2 + nowait (defaults): each row of C goes out as one 2-row VDW DMA (128
+# contiguous bytes) without waiting between DMAs: +1.8%. ahead2 (fetch B two
+# steps ahead, flag --ahead2) made no difference: the B loads are limited by
+# throughput, not latency.
+OPTS = {'ahead2': False, 'nowait': True, 'dma2': True}
 
 
 def main(out):
@@ -95,10 +102,14 @@ def main(out):
     e('    mov tmu0_s, ra26                # request B[0]')
     e('    add tmu1_s, ra26, rb25')
     e('    add ra24, ra26, rb27            # ra24 = &B[1]')
+    if OPTS['ahead2']:
+        e('    nop')
+        e('    mov tmu0_s, ra24                # request B[1]')
+        e('    add tmu1_s, ra24, rb25')
+        e('    add ra24, ra24, rb27            # ra24 = &B[2]')
     e('')
-    # B is fetched one k ahead, so each QPU has at most 2 requests in
-    # flight per TMU: 4 QPUs share a slice's TMUs, and 3 in flight each
-    # (two k ahead) corrupted results when all 12 QPUs ran
+    # TMU rule: a TMU request and a TMU pop (ldtmu) must not share an
+    # instruction; requests then silently get the wrong address
     e('kloop:')
     e('    sub.sf ra30, ra30, rb31 ; nop ; ldtmu0                 # r4 = B[k][0..15]')
     e('    add tmu1_s, ra24, rb25 ; mov r3, r4                    # req B[k+1][16..31]')
@@ -115,6 +126,9 @@ def main(out):
     e(f'    fadd {acc(ROWS - 1, 1)}, {acc(ROWS - 1, 1)}, ra31')
     e('    nop ; nop ; ldtmu0              # drain B[q]')
     e('    nop ; nop ; ldtmu1')
+    if OPTS['ahead2']:
+        e('    nop ; nop ; ldtmu0              # drain B[q+1]')
+        e('    nop ; nop ; ldtmu1')
     e('')
     e('# acc = alpha*acc + beta*C_old, C rows through TMU0 (cols 0..15) and')
     e('# TMU1 (cols 16..31), one row ahead')
@@ -145,12 +159,22 @@ def main(out):
         e(f'    mov vpm, {acc(i, 1)}')
     e('    mov ra24, ra27')
     e('    nop')
+    if OPTS['dma2']:
+        e('    ldi vw_setup, 0xc0000000        # VDW stride 0: 2 rows -> 128 contiguous bytes')
     for i in range(ROWS):
-        for v in range(2):
-            y = 2 * i + v
-            e(f'    ldi vw_setup, 0x{0x80904000 | (y << 7):08x}   # VDW VPM row {y}')
-            e('    mov vw_addr, ra24' if v == 0 else '    add vw_addr, ra24, rb25')
-            e('    mov -, vw_wait')
+        if OPTS['dma2']:
+            y = 2 * i
+            e(f'    ldi vw_setup, 0x{0x81104000 | (y << 7):08x}   # VDW VPM rows {y},{y + 1}')
+            e('    mov vw_addr, ra24')
+            if not OPTS['nowait'] or i == ROWS - 1:
+                e('    mov -, vw_wait')
+        else:
+            for v in range(2):
+                y = 2 * i + v
+                e(f'    ldi vw_setup, 0x{0x80904000 | (y << 7):08x}   # VDW VPM row {y}')
+                e('    mov vw_addr, ra24' if v == 0 else '    add vw_addr, ra24, rb25')
+                if not OPTS['nowait'] or (i == ROWS - 1 and v == 1):
+                    e('    mov -, vw_wait')
         e('    add ra24, ra24, rb30')
     e('    mov mutex_release, r0')
     e('')
@@ -171,4 +195,9 @@ def main(out):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1] if len(sys.argv) > 1 else 'shaders/sgemm.qasm')
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    for a in sys.argv[1:]:
+        if a.startswith('--'):
+            key, _, val = a[2:].partition('=')
+            OPTS[key.replace('-', '')] = val != 'off'
+    main(args[0] if args else 'shaders/sgemm.qasm')

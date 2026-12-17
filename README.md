@@ -103,9 +103,11 @@ completion.
 read back and each element is checked against a double-precision reference.
 It must fall within the float32 error bound of its own dot product,
 (q + 3) · 2⁻²³ · (|α| Σ|AᵢₖBₖⱼ| + |βCᵢⱼ|). Every run must also be
-bit-identical to the first. The default case and others (for example
-`-s 192 100 1024 -a 0.5 -b -2`) pass with 0 elements over the bound; the
-largest error is 8% of its bound.
+bit-identical to the first. `scripts/sgemm-verify.sh` runs 14 cases: k = 1,
+2 and 3, job grids from 1 to 12 jobs, α or β zero, negative and fractional
+α/β, q = 1000, and 100 runs of the benchmark case. All pass with 0 elements
+over the bound; the largest error is 8% of its bound. A single missing or
+wrong term in a 363-term sum would exceed the bound about 50 times over.
 
 To compare like for like, `--pyvc FILE` runs py-videocore's own sgemm kernel
 (the binary its assembler makes for `examples/sgemm.py`, MIT; not included
@@ -113,14 +115,19 @@ here) through the same launcher, with the same inputs, memory layout and
 uniforms as its example script, and the same verification. Its own launcher,
 the firmware's `execute_qpu` mailbox call, hangs the firmware on current
 Raspberry Pi OS while the kernel's vc4 driver owns the GPU. 50 runs per row,
-alternated over two rounds, V3D at 300 MHz, 2026-12-16:
+alternated over three rounds, V3D at 300 MHz under load, 2026-12-17:
 
 | Kernel | Best | Median | Verified |
 |---|---|---|---|
-| py-videocore `examples/sgemm.py` | 9.2 GFLOPS | 9.0 GFLOPS | all runs pass |
+| py-videocore `examples/sgemm.py` | 9.16 GFLOPS | 9.0 GFLOPS | all runs pass |
 | This driver, first kernel (48 rows × 16 columns) | 11.1 GFLOPS | 11.0 GFLOPS | last run only |
-| **This driver, `shaders/sgemm.qasm`** | **15.0 GFLOPS** | **14.9 GFLOPS** | **all runs pass** |
+| This driver, 24 × 32 block (2026-12-16) | 15.0 GFLOPS | 14.9 GFLOPS | all runs pass |
+| **This driver, `shaders/sgemm.qasm`** | **15.2 GFLOPS** | **15.1 GFLOPS** | **all runs pass** |
 | CPU, naive single-thread loop (context) | 0.22 GFLOPS | | |
+
+That is 1.66× py-videocore's kernel on the same Pi. The Pi reported
+under-voltage and its soft temperature limit (`get_throttled` 0xd0008, 61 °C)
+during these runs; both kernels ran under the same conditions.
 
 py-videocore's published 8 GFLOPS predates the Pi 3 (Dec 2015), so it was
 likely set on a Pi 2 with V3D at 250 MHz. Its kernel reaches 9.2 here. Peak
@@ -142,6 +149,29 @@ explains the register layout):
   rules found on the way, both caught by the verification: only one write to
   a TMU register per instruction, and none in the same instruction as a TMU
   result pop; otherwise requests silently get the wrong address.
+- Each row of C goes back to memory as one 128-byte DMA, with no wait
+  between DMAs (+1.8%).
+
+Where the rest goes: experiments that strip one memory stream out of the
+kernel (results wrong, timing only):
+
+| Kernel variant | GFLOPS |
+|---|---|
+| 24 × 32 kernel, before the DMA change | 15.0 |
+| without the A stream (uniforms) | 16.0 |
+| without the B loads (TMUs) | 16.0 |
+| without the C read and write-back | 16.7 |
+| without A and B | 19.9 |
+| without A, B and C | 21.3 |
+
+21.3 GFLOPS is exactly what the instruction count allows (65 instructions per
+k-step for 48 multiply-adds), so the schedule itself is tight and the gap is
+the memory system. Fetching B two steps ahead changed nothing, and shrinking
+A's footprint to fit the L2 cache changed little (15.3 to 16.0), so the
+streams are limited by throughput into the QPUs, not by latency or cache
+misses. The remaining lever would be a larger register block to move fewer
+bytes per flop, worth a few percent at most since the register files are
+nearly full.
 
 ## Milestones
 
@@ -184,6 +214,7 @@ sudo build/triangle       # milestone 4 -> triangle.png
 sudo build/gears -t 20 -o gears.png
 scripts/bench.sh 20       # this driver vs Mesa
 sudo build/sgemm -n 100   # SGEMM GFLOPS
+sudo scripts/sgemm-verify.sh   # SGEMM correctness suite
 ```
 
 The driver saves the kernel's interrupt mask, binner overspill block and VPM

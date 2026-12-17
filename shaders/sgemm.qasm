@@ -375,172 +375,78 @@ kloop:
     mov vpm, rb23
     mov ra24, ra27
     nop
-    ldi vw_setup, 0x80904000   # VDW VPM row 0
+    ldi vw_setup, 0xc0000000        # VDW stride 0: 2 rows -> 128 contiguous bytes
+    ldi vw_setup, 0x81104000   # VDW VPM rows 0,1
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904080   # VDW VPM row 1
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904100   # VDW VPM row 2
+    ldi vw_setup, 0x81104100   # VDW VPM rows 2,3
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904180   # VDW VPM row 3
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904200   # VDW VPM row 4
+    ldi vw_setup, 0x81104200   # VDW VPM rows 4,5
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904280   # VDW VPM row 5
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904300   # VDW VPM row 6
+    ldi vw_setup, 0x81104300   # VDW VPM rows 6,7
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904380   # VDW VPM row 7
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904400   # VDW VPM row 8
+    ldi vw_setup, 0x81104400   # VDW VPM rows 8,9
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904480   # VDW VPM row 9
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904500   # VDW VPM row 10
+    ldi vw_setup, 0x81104500   # VDW VPM rows 10,11
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904580   # VDW VPM row 11
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904600   # VDW VPM row 12
+    ldi vw_setup, 0x81104600   # VDW VPM rows 12,13
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904680   # VDW VPM row 13
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904700   # VDW VPM row 14
+    ldi vw_setup, 0x81104700   # VDW VPM rows 14,15
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904780   # VDW VPM row 15
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904800   # VDW VPM row 16
+    ldi vw_setup, 0x81104800   # VDW VPM rows 16,17
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904880   # VDW VPM row 17
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904900   # VDW VPM row 18
+    ldi vw_setup, 0x81104900   # VDW VPM rows 18,19
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904980   # VDW VPM row 19
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904a00   # VDW VPM row 20
+    ldi vw_setup, 0x81104a00   # VDW VPM rows 20,21
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904a80   # VDW VPM row 21
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904b00   # VDW VPM row 22
+    ldi vw_setup, 0x81104b00   # VDW VPM rows 22,23
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904b80   # VDW VPM row 23
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904c00   # VDW VPM row 24
+    ldi vw_setup, 0x81104c00   # VDW VPM rows 24,25
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904c80   # VDW VPM row 25
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904d00   # VDW VPM row 26
+    ldi vw_setup, 0x81104d00   # VDW VPM rows 26,27
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904d80   # VDW VPM row 27
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904e00   # VDW VPM row 28
+    ldi vw_setup, 0x81104e00   # VDW VPM rows 28,29
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904e80   # VDW VPM row 29
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80904f00   # VDW VPM row 30
+    ldi vw_setup, 0x81104f00   # VDW VPM rows 30,31
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80904f80   # VDW VPM row 31
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80905000   # VDW VPM row 32
+    ldi vw_setup, 0x81105000   # VDW VPM rows 32,33
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80905080   # VDW VPM row 33
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80905100   # VDW VPM row 34
+    ldi vw_setup, 0x81105100   # VDW VPM rows 34,35
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80905180   # VDW VPM row 35
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80905200   # VDW VPM row 36
+    ldi vw_setup, 0x81105200   # VDW VPM rows 36,37
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80905280   # VDW VPM row 37
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80905300   # VDW VPM row 38
+    ldi vw_setup, 0x81105300   # VDW VPM rows 38,39
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80905380   # VDW VPM row 39
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80905400   # VDW VPM row 40
+    ldi vw_setup, 0x81105400   # VDW VPM rows 40,41
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80905480   # VDW VPM row 41
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80905500   # VDW VPM row 42
+    ldi vw_setup, 0x81105500   # VDW VPM rows 42,43
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80905580   # VDW VPM row 43
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80905600   # VDW VPM row 44
+    ldi vw_setup, 0x81105600   # VDW VPM rows 44,45
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80905680   # VDW VPM row 45
-    add vw_addr, ra24, rb25
-    mov -, vw_wait
     add ra24, ra24, rb30
-    ldi vw_setup, 0x80905700   # VDW VPM row 46
+    ldi vw_setup, 0x81105700   # VDW VPM rows 46,47
     mov vw_addr, ra24
-    mov -, vw_wait
-    ldi vw_setup, 0x80905780   # VDW VPM row 47
-    add vw_addr, ra24, rb25
     mov -, vw_wait
     add ra24, ra24, rb30
     mov mutex_release, r0
